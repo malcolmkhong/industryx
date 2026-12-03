@@ -57,21 +57,25 @@ const nextConfig: NextConfig = {
           },
         ],
       },
-      {
-        // API routes - shorter cache, stale-while-revalidate
-        source: "/api/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "s-maxage=60, stale-while-revalidate=30",
-          },
-        ],
-      },
+      // NOTE (SERVER_TIME_AUDIT B6): there is deliberately NO blanket
+      // Cache-Control rule for `/api/:path*`. The previous
+      // `s-maxage=60, stale-while-revalidate=30` rule let a shared CDN serve
+      // market prices ~90 s stale and made per-user GETs (session/me,
+      // profile, leaderboard, admin reads) cacheable across users. It also
+      // could not be overridden per route: Next copies a route handler's
+      // header only when next.config has not already set it. API caching
+      // is therefore owned by each route — public static data
+      // (game/config/definitions, game/state/initial) sets its own header,
+      // time-sensitive/per-user routes send `Cache-Control: no-store`.
     ];
   },
   // Optimize font and image loading
   experimental: {
-    optimizePackageImports: ["@radix-ui/react-icons", "lucide-react"],
+    optimizePackageImports: [
+      "@radix-ui/react-icons",
+      "lucide-react",
+      "framer-motion",
+    ],
     // NOTE: instrumentationHook is enabled by default in Next.js 16+.
     // See root-level instrumentation.ts (auto-discovered) which pre-warms
     // the game config cache at server startup.

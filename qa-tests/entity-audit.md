@@ -20,32 +20,30 @@ models:
       - Uses upsert pattern via check_rate_limit RPC called from checkRateLimit middleware helper
       - Automatic cleanup via pg_cron (cleanup_rate_limits function)
     created_by: []
+  # pending_link_operations, merge_receipts and merge_audit_log were written
+  # only by the legacy merge routes (/api/auth/identity/link,
+  # /api/auth/identity/confirm-link), removed on 2026-12-03. The tables are
+  # kept; no application code writes them now. Guest -> account merge runs
+  # in /api/auth/bootstrap (upgrade_guest_to_auth /
+  # resolve_account_progress_conflict_*, archive in guest_state_archive).
   - name: pending_link_operations
-    independently_created: true
-    creation_file: src/lib/db/shared/linkOps.ts
-    creation_function: insertLinkOperation
-    side_effects:
-      - Orchestrates guest-to-OAuth merges
-      - Holds merge previews that expire after 24h
+    independently_created: false
+    creation_file: none (legacy writer removed)
+    creation_function: none
+    side_effects: []
     created_by: []
   - name: merge_receipts
-    independently_created: true
-    creation_file: src/lib/db/shared/merge.ts
-    creation_function: insertMergeReceipt
-    side_effects:
-      - Records the outcome of a guest-to-OAuth merge
-      - Often accompanied by a merge_audit_log entry
+    independently_created: false
+    creation_file: none (legacy writer removed)
+    creation_function: none
+    side_effects: []
     created_by: []
   - name: merge_audit_log
-    independently_created: true
-    creation_file: src/lib/db/shared/merge.ts
-    creation_function: insertMergeAuditLog
-    side_effects:
-      - Provides a detailed append-only record of a merge transaction for support/investigation.
-    created_by:
-      - owner: merge_receipts
-        via: confirm-link (route)
-        why: "A merge_audit_log entry is created as part of the same merge confirmation flow that creates a merge_receipt."
+    independently_created: false
+    creation_file: none (legacy writer removed)
+    creation_function: none
+    side_effects: []
+    created_by: []
   - name: app_config
     independently_created: true
     creation_file: supabase/migrations/20260617194747_040_capacity_and_waitlist.sql
@@ -455,9 +453,6 @@ Framework: unknown
 
 - **game_config_market_history** - POST (trade execution)
 - **rate_limits** - check_rate_limit (RPC)
-- **pending_link_operations** - insertLinkOperation
-- **merge_receipts** - insertMergeReceipt
-- **merge_audit_log** - insertMergeAuditLog
 - **app_config** - Migration SQL (seed)
 - **waitlist_entries** - submit_waitlist (RPC)
 - **profiles** - handle_new_user (trigger)
@@ -517,7 +512,6 @@ Framework: unknown
 
 ## Dual-creation models (independently_created AND created_by)
 
-- **merge_audit_log** - standalone: insertMergeAuditLog, also created by: merge_receipts
 - **player_progress** - standalone: syncLegacyPlayerProgressProjection, also created by: server_game_state
 - **user_streaks** - standalone: upsert_user_streak (RPC via claimDailyReward), also created by: daily_rewards
 - **support_tickets** - standalone: createSupportTicket, also created by: waitlist_entries

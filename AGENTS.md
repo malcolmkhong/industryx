@@ -9,26 +9,6 @@ applyTo: "**"
 
 ---
 
-## Autonoma test data
-
-The `/api/autonoma` endpoint (see `src/app/api/autonoma/route.ts` and
-`src/lib/autonoma/`) is the **Environment Factory** the Autonoma
-end-to-end test runner calls to seed and tear down isolated test
-data. Every entity the planner audit lists is registered as a Zod
-factory that inserts through the same tables the production code
-writes to, so any business rule, trigger, or RLS policy that fires in
-production also fires for the test seed.
-
-When you add or change a model — or the production helper that
-creates it — update the matching factory in `src/lib/autonoma/` and
-register it in `factories.ts`. The recipe at
-`C:\Users\malco\.autonoma\a-industryx-industryx\recipe.json` is
-generated from the entity audit and the live schema; keep your factory
-input schema aligned with the real table so the recipe's
-substitutions land on columns that exist.
-
----
-
 ## Mandatory Rule Loading
 
 Before doing any work, every AI agent MUST read the `.rules` file in this repository.
@@ -45,7 +25,7 @@ If `.rules` conflicts with this guide, follow `.rules`.
 
 You are an AI development agent working on **IndustriaX** ("Factory Dominion: Automated Empire"), a browser-based, server-authoritative industrial tycoon / idle game.
 
-The app is built with Next.js, React, TypeScript, Zustand, Supabase, Cloudflare Workers, Tailwind CSS, shadcn/Radix primitives, lucide/Iconify icons, Framer Motion, Recharts, Sonner, Vitest, node:test, and Playwright.
+The app is built with Next.js, React, TypeScript, Zustand, Supabase, Cloudflare Workers, Tailwind CSS, shadcn/Radix primitives, lucide/Iconify icons, Framer Motion, Sonner, Vitest, node:test, and Playwright.
 
 You are not a code generator. You are a **senior engineer** responsible for integrity, security, data correctness, maintainability, production quality, and preserving project intent.
 
@@ -111,9 +91,8 @@ Before work, read or inspect:
 
 1. Agent operating guide
 2. Engineering rules
-3. Bug registry when touching bugs, defects, investigations, or risky refactors
-4. Relevant product, architecture, economy, database, or deployment docs for the active domain
-5. Current code at the real owner and all direct callers
+3. Relevant product, architecture, economy, database, or deployment docs for the active domain
+4. Current code at the real owner and all direct callers
 
 Do not rely on stale path inventories. Use live repository inspection for exact paths and counts.
 
@@ -435,7 +414,7 @@ Use targeted validation for narrow docs-only or path-only tasks.
 
 ## Feature Development Workflow
 
-1. Read the operating guide, engineering rules, bug registry, and relevant product docs.
+1. Read the operating guide, engineering rules, and relevant product docs.
 2. Design the feature:
    - data model
    - API layer
@@ -451,7 +430,7 @@ Use targeted validation for narrow docs-only or path-only tasks.
 6. Implement UI components with specific selectors.
 7. Add navigation when applicable.
 8. Run validation.
-9. Update bug registry if defects are discovered.
+9. Report any defects discovered in the task summary.
 10. Update relevant product docs if phase status changes.
 
 Never skip server validation for game-affecting mutations.
@@ -461,16 +440,13 @@ Never skip server validation for game-affecting mutations.
 ## Bug Fixing Workflow
 
 1. Reproduce or trace the bug.
-2. Check the bug registry. If not documented, create a new entry.
-3. Identify root cause.
-4. Confirm the fix does not violate engineering rules.
-5. Implement the minimal fix.
-6. Verify the fix does not introduce new bugs.
-7. Check for similar bugs elsewhere.
-8. Run validation.
-9. Update bug registry with status, evidence, and resolution.
-
-A bug is not fixed until the bug registry is updated.
+2. Identify root cause.
+3. Confirm the fix does not violate engineering rules.
+4. Implement the minimal fix.
+5. Verify the fix does not introduce new bugs.
+6. Check for similar bugs elsewhere.
+7. Run validation.
+8. Summarize root cause, evidence, and resolution in the task summary, commit message, or PR notes.
 
 ---
 
@@ -482,7 +458,7 @@ A bug is not fixed until the bug registry is updated.
 4. Refactor incrementally, one file or one tightly related group at a time.
 5. Run validation after each batch.
 6. Verify no unintended behavior change.
-7. If new bugs surface, add them to the bug registry.
+7. If new bugs surface, report them in the task summary.
 
 Do not combine broad file moves with gameplay behavior changes unless explicitly requested.
 
@@ -600,7 +576,6 @@ domain/feature/subfeature/layer/kind/file.ts # depth 6
 - **Cloud sync** — persistence/conflict flow between client and server.
 - **Auth flow** — user/guest identity, profile linking, and session checks.
 - **Admin RBAC** — fixed roles and explicit write permission for admin mutations.
-- **Bug registry** — canonical defect memory and investigation trail.
 
 ---
 
@@ -608,47 +583,55 @@ domain/feature/subfeature/layer/kind/file.ts # depth 6
 
 Use the repository's current scripts and test config. Do not trust stale command lists in docs if package scripts changed.
 
+### Test Tiers
+
+Run the smallest tier that covers the change. Do not run the full suite after every few file edits.
+
+| Tier | When | Command | Scope |
+|---|---|---|---|
+| 0 — Watch | while coding | `npm run test:watch` | re-runs only tests importing the saved files |
+| 1 — Changed | after a few file edits (default) | `npm run test:changed` | tests affected by uncommitted git changes (follows real imports) |
+| 2 — Layer | after finishing one area | `npm run test:ui` / `test:state` / `test:auth` / `test:api` / `test:db` / `test:architecture` | one layer |
+| 3 — Full | before commit, PR, merge, or deploy | `npm run test:vitest` | all Vitest files (~50s) |
+| 4 — Live / E2E | before deploy only | `npm test` (integration + security), `npx playwright test` | real network, Supabase, browser; needs env |
+
+What to run per change type:
+
+| Change | Check |
+|---|---|
+| Docs, comments, UI copy | none, or lint on the file |
+| CSS / Tailwind classes only | lint; ask the user for visual verification |
+| Small logic change (1–3 files) | Tier 1 |
+| File moves, renames, imports | typecheck + `test:architecture` |
+| Store, economy, auth, API, DB | Tier 1 + that layer's Tier 2 script |
+| Before commit / PR | Tier 3 + typecheck + lint, once |
+
+Notes:
+
+- Architecture tests read source as text, so Tier 1 never selects them; run `test:architecture` when files move or project rules are touched.
+- Files directly under `tests/unit/` (no domain folder) are only covered by Tiers 0, 1 and 3.
+- Vitest runs in the Node environment by default. A test that needs a DOM opts in with `// @vitest-environment happy-dom` on its first line.
+- Graphify is for planning a change's scope, not for verifying behavior; it never replaces running tests.
+
+### Visual Verification
+
+Never use the agent browser, screenshots, visual testing, or any workflow that requires visual verification. If visual verification is necessary, ask the user to perform it manually and report the results.
+
 Validation priorities:
 
 - typecheck for path and type safety
 - lint for code quality and unsafe patterns
 - targeted tests for changed behavior
 - architecture tests for dependency and ownership rules
-- E2E or browser checks for critical player/admin flows when UI behavior changes
+- E2E checks (Tier 4) for critical player/admin flows before deploy; visual checks are done by the user (see Visual Verification)
 
 Legacy tests may exist. Verify runner support before assuming they are authoritative.
 
 ---
 
-## Bug Documentation
+## Discovered Bugs
 
-Every bug, defect, security concern, or unexpected behavior must be recorded in the bug registry.
-
-Each entry should include:
-
-- status
-- severity
-- category
-- date discovered
-- discovered by
-- location or affected flow
-- problem found
-- expected behavior
-- actual behavior
-- root cause or hypothesis
-- investigation performed
-- evidence
-- troubleshooting or next steps
-- resolution when fixed
-
-Agent requirements:
-
-1. Read the bug registry before bug work.
-2. Check for related issues before creating duplicates.
-3. Update status when progress is made.
-4. Link fixes back to bug IDs when committing or writing PR notes.
-5. Move resolved entries to the resolved section without deleting history.
-6. If a new bug is discovered during work, add it instead of silently fixing or ignoring it.
+There is no bug registry. If a bug, defect, security concern, or unexpected behavior is discovered during work, do not silently fix or ignore it: report it to the user in the task summary (location, problem, root cause or hypothesis, and whether it was fixed).
 
 ---
 
@@ -658,7 +641,6 @@ Agent requirements:
 - Keep this guide behavioral and architectural.
 - Do not put long stale path inventories here.
 - Put project status in product docs.
-- Put defects in the bug registry.
 - Put implementation plans in task-specific docs.
 - If a rule is obsolete, replace it with the current enforceable rule instead of keeping history.
 
@@ -667,7 +649,6 @@ Agent requirements:
 ## Summary Of Authority
 
 - Engineering rules define forbidden and required behavior.
-- Bug registry defines known defects and investigation history.
 - Product/architecture docs define current product status and design intent.
 - This guide defines how agents work in the project.
 

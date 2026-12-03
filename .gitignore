@@ -19,14 +19,6 @@
 .DS_Store
 *.pem
 
-# Autonoma test-data (local dev only)
-.autonoma-token.txt
-.autonoma-*.log
-# Autonoma CLI debug artifacts (planner output captures from session probing)
-step.log
-verify-output.txt
-# Autonoma one-off helper scripts (debug utility, not part of the app)
-_validate-factory.ps1
 # Design-system audit session artifacts (regenerated on demand)
 _audit-design-system.mjs
 _audit-quality-baseline.mjs

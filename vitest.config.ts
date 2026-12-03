@@ -41,8 +41,13 @@ export default defineConfig({
       // incompatible with vitest's runtime.
       'tests/e2e/**',
     ],
-    // happy-dom is lighter than jsdom and works for our React components
-    environment: 'happy-dom',
+    // Default to plain Node: almost every test exercises logic, routes or
+    // source patterns, and a per-file happy-dom setup cost ~8s/file
+    // (full suite ~240s → ~60s). Files that need a DOM opt in with a
+    // `// @vitest-environment happy-dom` docblock on their first line.
+    environment: 'node',
+    // Worker threads start faster than forked processes on Windows.
+    pool: 'threads',
     setupFiles: ['./tests/setup.ts'],
     globals: false,
     testTimeout: 15_000,
