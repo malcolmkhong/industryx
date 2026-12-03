@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyAdmin, withSecurityHeaders, clearAdminCache } from "@/lib/auth/admin";
-import { getAdminRole, hasRole, logAdminAction } from "@/lib/auth/admin-helpers";
+import { getAdminRole, hasRole, logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import {
   isAdminsAvailable,
   getAdminById,
@@ -70,7 +70,17 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     }
 
     if (adminRecord.user_id === authResult.admin.id && role !== "super_admin") {
-      const superAdminCount = await countAdminsByRole("super_admin");
+      let superAdminCount: number;
+      try {
+        superAdminCount = await countAdminsByRole("super_admin");
+      } catch (countError) {
+        // Fail closed: without a reliable count we cannot prove another super admin exists.
+        console.error("[Admin/Admins] Super admin count unavailable:", countError);
+        return NextResponse.json(
+          { error: "Service Unavailable", message: "Unable to verify remaining super admins" },
+          { status: 503 }
+        );
+      }
 
       if (superAdminCount <= 1) {
         return NextResponse.json(
@@ -105,6 +115,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     });
     return withSecurityHeaders(response);
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Admins] Error changing admin role:", err);
     return NextResponse.json(
       { error: "Internal Server Error", message: "Failed to change admin role" },

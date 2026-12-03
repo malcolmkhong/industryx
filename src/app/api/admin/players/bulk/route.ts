@@ -8,7 +8,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { verifyAdmin, withSecurityHeaders, clearAdminCache } from "@/lib/auth/admin";
 import { requireAdminWrite } from "@/lib/auth/admin-route-guards";
 import { setPlayerLockStateBulk } from "@/lib/db/game/serverGameState";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { auditOrFailure, logAdminAction } from "@/lib/auth/admin-helpers";
 
 export async function POST(request: NextRequest) {
   const authResult = await verifyAdmin();
@@ -35,18 +35,21 @@ export async function POST(request: NextRequest) {
     "Bulk admin action",
   );
 
-  await Promise.all(
-    safeUserIds.map((userId: string) =>
-      logAdminAction({
-        adminId: authResult.admin.id,
-        actionType: isLocked ? "lock_account" : "unlock_account",
-        targetUserId: userId,
-        details: { bulk: true, batch_count: userIds.length },
-      }),
-    ),
-  );
+  const auditFailure = await auditOrFailure(async () => {
+    await Promise.all(
+      safeUserIds.map((userId: string) =>
+        logAdminAction({
+          adminId: authResult.admin.id,
+          actionType: isLocked ? "lock_account" : "unlock_account",
+          targetUserId: userId,
+          details: { bulk: true, batch_count: userIds.length },
+        }),
+      ),
+    );
+  });
 
   clearAdminCache();
+  if (auditFailure) return withSecurityHeaders(auditFailure);
 
   const response = NextResponse.json({
     success: true,

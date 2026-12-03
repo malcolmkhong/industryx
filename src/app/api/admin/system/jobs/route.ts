@@ -48,16 +48,17 @@ export async function GET() {
     });
   }
 
-  // Validate Ticks (Next.js cron — every 5 minutes)
+  // Validate Ticks (pg_cron — every 30 minutes, migration 066)
   const recentFlag = await getLatestCheatInvestigation();
   jobs.push({
     name: 'Validate Ticks (Cron)',
     type: 'cron',
-    schedule: 'Every 5 minutes',
+    schedule: 'Every 30 minutes',
     lastRun: recentFlag?.created_at ?? null,
     status: 'ok',
     detail: 'Anti-cheat tick validation',
-    triggerPath: '/api/cron/validate-ticks',
+    // Admin-authenticated proxy (the cron route itself requires CRON_SECRET).
+    triggerPath: '/api/admin/system/jobs/validate-ticks',
   });
 
   // Market Tick (manual trigger via Next.js proxy)
@@ -68,7 +69,8 @@ export async function GET() {
     lastRun: null,
     status: 'ok',
     detail: 'Manual market tick trigger',
-    triggerPath: '/api/market/tick',
+    // Admin-authenticated proxy (the cron route itself requires CRON_SECRET).
+    triggerPath: '/api/admin/system/jobs/market-tick',
   });
 
   return withSecurityHeaders(NextResponse.json({ jobs }));

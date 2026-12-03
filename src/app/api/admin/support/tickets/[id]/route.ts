@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyAdmin, withSecurityHeaders } from "@/lib/auth/admin";
 import { requireAdminWrite } from "@/lib/auth/admin-route-guards";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import { getDbClient } from '@/lib/db/access';
 
 interface RouteContext {
@@ -133,6 +133,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Support] Error updating ticket:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }

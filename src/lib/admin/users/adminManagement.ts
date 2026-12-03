@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { clearAdminCache, type AdminUser } from "@/lib/auth/admin";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import {
   findAdminIdByUserId,
   insertAdmin,
@@ -27,36 +27,17 @@ export async function listAdminUsers(): Promise<NextResponse> {
       );
     }
 
+    // Admin identity comes ONLY from admin_users (no env-var admins).
     const dbAdmins = await listAdmins();
-    const envAdminUids = (process.env.ADMIN_UIDS || "")
-      .split(",")
-      .map((uid) => uid.trim())
-      .filter(Boolean);
-    const dbUserIds = new Set(
-      (dbAdmins || []).map((admin: Record<string, unknown>) => admin.user_id as string),
-    );
-
-    const admins = (dbAdmins || []).map((admin: Record<string, unknown>) => ({
+    const allAdmins = (dbAdmins || []).map((admin: Record<string, unknown>) => ({
       id: admin.id,
       userId: admin.user_id,
       email: admin.email,
       role: admin.role,
       addedBy: admin.added_by,
       createdAt: admin.created_at,
-      source: envAdminUids.includes(admin.user_id as string) ? "env+db" : "db",
+      source: "db" as const,
     }));
-    const envOnlyAdmins = envAdminUids
-      .filter((uid) => !dbUserIds.has(uid))
-      .map((uid) => ({
-        id: null,
-        userId: uid,
-        email: null,
-        role: "super_admin",
-        addedBy: null,
-        createdAt: null,
-        source: "env" as const,
-      }));
-    const allAdmins = [...admins, ...envOnlyAdmins];
 
     return NextResponse.json({
       data: allAdmins,
@@ -119,6 +100,7 @@ export async function addAdminUser(
 
     return NextResponse.json({ data }, { status: 201 });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Admins] Error adding admin:", err);
     return NextResponse.json(
       { error: "Internal Server Error", message: "Failed to add admin" },

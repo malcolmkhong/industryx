@@ -14,6 +14,8 @@ import {
   countOnlinePlayers,
 } from "@/lib/db/game/playerActions";
 import { countOpenCheatInvestigations } from "@/lib/db/admin/cheatInvestigations";
+import { getDbClient } from "@/lib/db/access";
+import { getCurrentUtcDateISO } from "@/lib/auth/serverTime";
 
 export async function GET() {
   const authResult = await verifyAdmin();
@@ -28,9 +30,17 @@ export async function GET() {
   );
   if (rateLimitResult) return rateLimitResult;
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const todayISO = today.toISOString();
+  // SERVER_TIME_AUDIT D5: "today" = the current UTC calendar day on the DB
+  // clock (now_iso), not host-local midnight. Fail closed without it.
+  const supabase = getDbClient();
+  const utcDate = supabase ? await getCurrentUtcDateISO(supabase) : null;
+  if (!utcDate) {
+    return NextResponse.json(
+      { error: "Server time unavailable", code: "SERVER_TIME_UNAVAILABLE" },
+      { status: 503 },
+    );
+  }
+  const todayISO = `${utcDate}T00:00:00.000Z`;
 
   const [
     total_players,

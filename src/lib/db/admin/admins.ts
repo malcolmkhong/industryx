@@ -83,28 +83,15 @@ export type AdminUserForRoleUpdate = Pick<
 
 let inflightRefresh: Promise<Set<string>> | null = null;
 
-function getAdminUidsFromEnv(): string[] {
-  return (process.env.ADMIN_UIDS || "")
-    .split(",")
-    .map((uid) => uid.trim())
-    .filter(Boolean);
-}
-
-/**
- * Synchronous bootstrap check against ADMIN_UIDS env var.
- * Mirrors the original isAdminUserId() in auth/admin.ts.
- */
-export function isAdminUserIdInEnv(userId: string): boolean {
-  return getAdminUidsFromEnv().includes(userId);
-}
-
 /**
  * Refresh the cache once. Reads from Redis first; on miss/error,
  * falls through to the database and writes the result to Redis.
  * Concurrent callers share the same in-flight promise (single-flight).
  *
- * Returns the resulting Set, or an env-var fallback Set on query
- * failure. Redis errors are logged inside `adminUidCache.server.ts`
+ * Admin identity comes ONLY from the admin_users table. On query
+ * failure this returns an EMPTY set (fail closed — nobody is admin
+ * during an outage) and does not cache it. There is no env-var
+ * fallback. Redis errors are logged inside `adminUidCache.server.ts`
  * and return null from `getCachedAdminUids()`, which signals the
  * caller to refresh from DB.
  */
@@ -128,11 +115,11 @@ async function refreshAdminCache(): Promise<Set<string>> {
         .from("admin_users")
         .select("user_id");
       if (error) {
-        console.warn(
-          "[Auth] admin_users query failed, falling back to ADMIN_UIDS env var:",
+        console.error(
+          "[Auth] admin_users query failed; denying admin access (fail closed):",
           error.message,
         );
-        return new Set(getAdminUidsFromEnv());
+        return new Set<string>();
       }
       const fresh = new Set((data ?? []).map((r) => r.user_id));
       // 3. Populate Redis for the next caller on every instance.
@@ -140,11 +127,11 @@ async function refreshAdminCache(): Promise<Set<string>> {
       await setCachedAdminUids(fresh);
       return fresh;
     } catch (err) {
-      console.warn(
-        "[Auth] admin_users query threw, falling back to ADMIN_UIDS env var:",
+      console.error(
+        "[Auth] admin_users query threw; denying admin access (fail closed):",
         err,
       );
-      return new Set(getAdminUidsFromEnv());
+      return new Set<string>();
     } finally {
       inflightRefresh = null;
     }
@@ -307,7 +294,17 @@ export async function findAdminIdByUserId(
 /**
  * Count admins with a given role. Used by the role-update route to
  * enforce the "last super admin cannot demote self" guard.
+ *
+ * Fails closed: throws `AdminCountUnavailableError` when the count cannot be
+ * read, so callers never mistake a database failure for "zero admins".
  */
+export class AdminCountUnavailableError extends Error {
+  constructor(role: string) {
+    super(`Unable to count admins with role '${role}'`);
+    this.name = "AdminCountUnavailableError";
+  }
+}
+
 export async function countAdminsByRole(role: string): Promise<number> {
   const supabase = await createClient();
   const { count, error } = await supabase
@@ -315,11 +312,14 @@ export async function countAdminsByRole(role: string): Promise<number> {
     .select("id", { count: "exact", head: true })
     .eq("role", role);
 
-  if (error) {
-    console.error("[Admins] Error counting admins by role:", error.message);
-    return 0;
+  if (error || typeof count !== "number" || !Number.isFinite(count)) {
+    console.error(
+      "[Admins] Error counting admins by role:",
+      error?.message ?? "count missing",
+    );
+    throw new AdminCountUnavailableError(role);
   }
-  return count ?? 0;
+  return count;
 }
 
 /**

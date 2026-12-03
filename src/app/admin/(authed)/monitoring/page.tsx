@@ -9,7 +9,8 @@
 
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
+import { useVisibilityPolling } from '@/lib/hooks/page/useVisibilityPolling';
 import { BarChart3, RefreshCw, Cloud, Database, Cpu, Users, UserPlus, UserMinus, Hourglass, Gauge, CheckCircle2, AlertCircle, XCircle, HelpCircle } from 'lucide-react';
 
 type CapacityStatus = 'healthy' | 'warning' | 'full';
@@ -83,7 +84,7 @@ export default function MonitoringPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (): Promise<boolean> => {
     try {
       setRefreshing(true);
       setError(null);
@@ -95,19 +96,18 @@ export default function MonitoringPage() {
       const json = (await res.json()) as MonitoringData;
       setData(json);
       setLastUpdated(json.timestamp);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load monitoring data');
+      return false;
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
   }, []);
 
-  useEffect(() => {
-    fetchData();
-    const interval = setInterval(fetchData, POLL_MS);
-    return () => clearInterval(interval);
-  }, [fetchData]);
+  // Central polling: pauses in hidden tabs, backs off on errors (max 4 min).
+  useVisibilityPolling(fetchData, { intervalMs: POLL_MS, maxBackoffMs: 240_000 });
 
   if (loading) {
     return (
@@ -134,7 +134,7 @@ export default function MonitoringPage() {
           )}
           <button
             type="button"
-            onClick={fetchData}
+            onClick={() => void fetchData()}
             disabled={refreshing}
             className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-muted-label hover:text-white bg-card hover:bg-card/80 border border-muted-label/30 rounded-lg transition-colors disabled:opacity-50"
           >

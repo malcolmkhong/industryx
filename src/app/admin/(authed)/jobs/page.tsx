@@ -62,9 +62,13 @@ export default function JobsPage() {
     if (!job.triggerPath || runningJob) return;
     setRunningJob(job.name);
     try {
+      // triggerPath points at an admin-authenticated route
+      // (/api/admin/system/jobs/*); the cron secret stays server-side.
       const res = await fetch(job.triggerPath, { method: 'POST' });
       if (res.ok) {
         await fetchJobs();
+      } else {
+        console.error(`Failed to trigger ${job.name}: HTTP ${res.status}`);
       }
     } catch (err) {
       console.error(`Failed to trigger ${job.name}:`, err);

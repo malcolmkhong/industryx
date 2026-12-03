@@ -8,6 +8,7 @@ import {
   listInvestigations,
 } from "@/lib/db/admin/cheatInvestigations";
 import { getDbClient } from '@/lib/db/access';
+import { getCurrentUtcDateISO } from "@/lib/auth/serverTime";
 
 type InvestigationStatus = "open" | "resolved" | "dismissed";
 type InvestigationSeverity = "low" | "medium" | "high" | "critical";
@@ -77,9 +78,16 @@ export async function GET(request: NextRequest) {
       }),
     );
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const resolvedToday = await countResolvedSince(today.toISOString());
+    // SERVER_TIME_AUDIT D5: "today" = current UTC day on the DB clock
+    // (now_iso), not host-local midnight. Fail closed without it.
+    const utcDate = await getCurrentUtcDateISO(supabase);
+    if (!utcDate) {
+      return NextResponse.json(
+        { error: "Server time unavailable", code: "SERVER_TIME_UNAVAILABLE" },
+        { status: 503 },
+      );
+    }
+    const resolvedToday = await countResolvedSince(`${utcDate}T00:00:00.000Z`);
 
     const response = NextResponse.json({
       data: enrichedInvestigations,

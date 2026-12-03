@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { ScrollText, Check, ChevronLeft, ChevronRight, RotateCcw, Gavel, Shield, Lock, Unlock, X, RotateCw, XCircle, Pencil, type LucideIcon } from "lucide-react";
+import { ModalShell, ModalTitle } from "@/components/ui/modal-shell";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -441,17 +442,18 @@ export default function AdminAuditPage() {
       </div>
 
       {/* ─── Detail Modal ───────────────────────────────────────────────── */}
-      {detailAction && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Action details for ${formatActionType(detailAction.action_type)}`}
-        >
-          <div className="absolute inset-0 bg-black/60" onClick={() => setDetailAction(null)} onKeyDown={(e) => { if (e.key === 'Escape') setDetailAction(null); }} role="button" tabIndex={0} aria-label="Close" />
-          <div className="relative bg-background/80 border border-muted-label/40 rounded-xl max-w-lg w-full max-h-[80vh] overflow-y-auto">
+      <ModalShell
+        open={detailAction !== null}
+        onClose={() => setDetailAction(null)}
+        overlayClassName="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60"
+        contentClassName="relative bg-background/80 border border-muted-label/40 rounded-xl max-w-lg w-full max-h-[80vh] overflow-y-auto focus:outline-none"
+      >
+        {detailAction && (
+          <>
             <div className="flex items-center justify-between px-5 py-4 border-b border-muted-label/40">
-              <h3 className="text-white font-medium text-sm">Action Details</h3>
+              <ModalTitle asChild>
+                <h3 className="text-white font-medium text-sm">Action Details</h3>
+              </ModalTitle>
               <button
                 type="button"
                 onClick={() => setDetailAction(null)}
@@ -498,9 +500,9 @@ export default function AdminAuditPage() {
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalShell>
     </>
   );
 }

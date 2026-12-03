@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { verifyAdmin, withSecurityHeaders } from "@/lib/auth/admin";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import { requireAdminWrite } from "@/lib/auth/admin-route-guards";
 import { loadLatestRecoveryCaseForUser } from "@/lib/db/game/stateRecovery";
 import { getTicket } from "@/lib/db/shared/supportTickets";
@@ -164,6 +164,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       }
     }
   } catch (error) {
+    if (isAdminAuditLogError(error)) return adminAuditFailureResponse(error);
     console.error("[Admin/Support/Recovery] Recovery action failed:", error);
     return response(
       { error: "Recovery service temporarily unavailable", code: "RECOVERY_SERVICE_UNAVAILABLE", retryable: true },

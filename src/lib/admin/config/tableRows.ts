@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { AdminUser } from "@/lib/auth/admin";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import {
   getTableConfig,
   isAllowedTable,
@@ -239,7 +239,7 @@ export async function listConfigRows(
     if (error) {
       console.error(`[Config] Error querying ${tableName}:`, error.message);
       return NextResponse.json(
-        { error: "Database Error", message: error.message },
+        { error: "Database Error", message: "Config table operation failed" },
         { status: 500 },
       );
     }
@@ -334,7 +334,7 @@ export async function createConfigRow(
         error.message,
       );
       return NextResponse.json(
-        { error: "Database Error", message: error.message },
+        { error: "Database Error", message: "Config table operation failed" },
         { status: 500 },
       );
     }
@@ -355,6 +355,7 @@ export async function createConfigRow(
 
     return NextResponse.json({ data }, { status: 201 });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error(`[Config] Error creating row in ${tableName}:`, err);
     return NextResponse.json(
       { error: "Internal Server Error", message: "Failed to create row" },
@@ -417,7 +418,7 @@ export async function getConfigRow(
         error.message,
       );
       return NextResponse.json(
-        { error: "Database Error", message: error.message },
+        { error: "Database Error", message: "Config table operation failed" },
         { status: 500 },
       );
     }
@@ -506,7 +507,7 @@ export async function updateConfigRow(
         error.message,
       );
       return NextResponse.json(
-        { error: "Database Error", message: error.message },
+        { error: "Database Error", message: "Config table operation failed" },
         { status: 500 },
       );
     }
@@ -525,6 +526,7 @@ export async function updateConfigRow(
 
     return NextResponse.json({ data });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error(`[Config] Error updating ${tableName}/${rowId}:`, err);
     return NextResponse.json(
       { error: "Internal Server Error", message: "Failed to update row" },
@@ -558,7 +560,7 @@ export async function deleteConfigRow(
         error.message,
       );
       return NextResponse.json(
-        { error: "Database Error", message: error.message },
+        { error: "Database Error", message: "Config table operation failed" },
         { status: 500 },
       );
     }
@@ -574,6 +576,7 @@ export async function deleteConfigRow(
       message: `Row with ${table.tableConfig.primaryKey}='${rowId}' deleted`,
     });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error(`[Config] Error deleting ${tableName}/${rowId}:`, err);
     return NextResponse.json(
       { error: "Internal Server Error", message: "Failed to delete row" },

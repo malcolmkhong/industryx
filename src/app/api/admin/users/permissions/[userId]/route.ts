@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyAdmin, withSecurityHeaders } from "@/lib/auth/admin";
 import { requireSuperAdmin } from "@/lib/auth/admin-route-guards";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import { getValidPermissions, getUserPermissions, grantPermission, revokePermission, type Permission } from "@/lib/auth/permissions";
 
 interface RouteContext {
@@ -71,6 +71,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     return NextResponse.json({ error: "Action must be 'grant' or 'revoke'" }, { status: 400 });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Permissions] Error:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }

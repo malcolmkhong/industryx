@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { AdminUser } from "@/lib/auth/admin";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import {
   dismissInvestigation,
   getInvestigation,
@@ -137,6 +137,7 @@ export async function resolveOrDismissInvestigation(
       data,
     });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error(
       "[Admin/Investigations/Resolve] Error resolving investigation:",
       err,

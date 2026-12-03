@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyAdmin, withSecurityHeaders } from "@/lib/auth/admin";
 import { requireAdminWrite } from "@/lib/auth/admin-route-guards";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import { getDbClient } from '@/lib/db/access';
 
 interface RouteContext {
@@ -56,7 +56,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
       .single();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error("[Admin/Support] Failed to send ticket message:", error.message);
+      return NextResponse.json({ error: "Failed to send message" }, { status: 500 });
     }
 
     const response = NextResponse.json({ data: msg }, { status: 201 });
@@ -67,6 +68,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     });
     return withSecurityHeaders(response);
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Support] Error sending message:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }

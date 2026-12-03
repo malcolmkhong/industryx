@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { AdminUser } from "@/lib/auth/admin";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import { getDbClient } from '@/lib/db/access';
 
 interface LockAccountBody {
@@ -65,7 +65,7 @@ export async function handlePlayerLockAction(
         error.message,
       );
       return NextResponse.json(
-        { error: "Database Error", message: error.message },
+        { error: "Database Error", message: "Failed to update lock status" },
         { status: 500 },
       );
     }
@@ -93,6 +93,7 @@ export async function handlePlayerLockAction(
       },
     });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Players/Lock] Error locking/unlocking account:", err);
     return NextResponse.json(
       { error: "Internal Server Error", message: "Failed to update lock status" },

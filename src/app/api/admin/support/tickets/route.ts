@@ -19,7 +19,8 @@ export async function GET() {
     .order("created_at", { ascending: false });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("[Admin/Support] Failed to load tickets:", error.message);
+    return NextResponse.json({ error: "Failed to load support tickets" }, { status: 500 });
   }
 
   const counts = {

@@ -5,6 +5,7 @@ import { useEffect, useState, useCallback, use } from "react";
 import Link from "next/link";
 import { UserAvatar } from "@/components/admin/UserAvatar";
 import { StatusBadge } from "@/components/admin/StatusBadge";
+import { ModalShell, ModalTitle } from "@/components/ui/modal-shell";
 import { ArrowLeft, ChevronDown, ChevronUp, Lock, Unlock, Database, Ban, ShieldCheck } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────
@@ -732,9 +733,14 @@ export default function PlayerDetailPage({ params }: { params: Promise<{ id: str
       </div>
 
       {/* ─── Lock/Unlock Confirm Modal ────────────────────────────────────── */}
-      {confirmModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-background/80 border border-muted-label/40 rounded-xl w-full max-w-sm shadow-2xl">
+      <ModalShell
+        open={confirmModal !== null}
+        onClose={() => { setConfirmModal(null); setLockReason(""); }}
+        overlayClassName="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
+        contentClassName="bg-background/80 border border-muted-label/40 rounded-xl w-full max-w-sm shadow-2xl focus:outline-none"
+      >
+        {confirmModal && (
+          <>
             <div className="p-6 text-center">
               <div className={`w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-4 ${
                 confirmModal.action === "lock" ? "bg-danger/10" : "bg-success/10"
@@ -745,9 +751,11 @@ export default function PlayerDetailPage({ params }: { params: Promise<{ id: str
                   <Unlock size={24} className="text-success" />
                 )}
               </div>
-              <h3 className="text-white font-semibold text-lg mb-2">
-                {confirmModal.action === "lock" ? "Lock Account" : "Unlock Account"}
-              </h3>
+              <ModalTitle asChild>
+                <h3 className="text-white font-semibold text-lg mb-2">
+                  {confirmModal.action === "lock" ? "Lock Account" : "Unlock Account"}
+                </h3>
+              </ModalTitle>
               <p className="text-muted-label text-sm mb-1">
                 {confirmModal.action === "lock"
                   ? "Are you sure you want to lock this player's account?"
@@ -803,9 +811,9 @@ export default function PlayerDetailPage({ params }: { params: Promise<{ id: str
                 )}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalShell>
     </>
   );
 }

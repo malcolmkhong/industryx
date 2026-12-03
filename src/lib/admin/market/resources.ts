@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { AdminUser } from "@/lib/auth/admin";
 import { logAdminActionResource } from "@/lib/db/admin/adminActions";
+import { auditOrFailure } from "@/lib/auth/admin-helpers";
 import {
   createMarketConfigWithError,
   getMarketConfigById,
@@ -76,13 +77,16 @@ export async function handleCreateMarketResource(
     );
   }
 
-  await logAdminActionResource({
-    adminId: admin.id,
-    actionType: "market.create_resource",
-    targetId: data.resource_id,
-    payload: { ...data },
-    ipAddress,
-  });
+  const auditFailure = await auditOrFailure(() =>
+    logAdminActionResource({
+      adminId: admin.id,
+      actionType: "market.create_resource",
+      targetId: data.resource_id,
+      payload: { ...data },
+      ipAddress,
+    }),
+  );
+  if (auditFailure) return auditFailure;
 
   return NextResponse.json({ success: true, resource: inserted }, { status: 201 });
 }
@@ -107,13 +111,16 @@ export async function handleUpdateMarketResource(
     );
   }
 
-  await logAdminActionResource({
-    adminId: admin.id,
-    actionType: "market.update_resource",
-    targetId: data.resource_id,
-    payload: { ...data },
-    ipAddress,
-  });
+  const auditFailure = await auditOrFailure(() =>
+    logAdminActionResource({
+      adminId: admin.id,
+      actionType: "market.update_resource",
+      targetId: data.resource_id,
+      payload: { ...data },
+      ipAddress,
+    }),
+  );
+  if (auditFailure) return auditFailure;
 
   return NextResponse.json({ success: true, resource: updated });
 }
@@ -167,16 +174,20 @@ export async function handleDeleteMarketResource(
     .eq("resource_id", resourceId);
 
   if (deleteError) {
-    return NextResponse.json({ error: deleteError.message }, { status: 500 });
+    console.error("[Admin/Market/Resources] Failed to delete resource:", deleteError.message);
+    return NextResponse.json({ error: "Failed to delete market resource" }, { status: 500 });
   }
 
-  await logAdminActionResource({
-    adminId: admin.id,
-    actionType: "market.delete_resource",
-    targetId: resourceId,
-    payload: { resource_id: resourceId },
-    ipAddress,
-  });
+  const auditFailure = await auditOrFailure(() =>
+    logAdminActionResource({
+      adminId: admin.id,
+      actionType: "market.delete_resource",
+      targetId: resourceId,
+      payload: { resource_id: resourceId },
+      ipAddress,
+    }),
+  );
+  if (auditFailure) return auditFailure;
 
   return NextResponse.json({ success: true, resource_id: resourceId });
 }

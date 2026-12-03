@@ -1,10 +1,43 @@
 import { NextResponse } from "next/server";
 import type { AdminUser } from "@/lib/auth/admin";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import { getDbClient } from '@/lib/db/access';
 import { computeMaxPossibleMoney } from "@/lib/game/server-time/serverTickValidator";
 import type { ServerGameData } from "@/lib/game/shared/types/types";
+import type { GameConfig } from "@/lib/game/config/config";
+import { getServerNowISOOrNull } from "@/lib/auth/serverTime";
+import { ensureConfigLoaded } from "@/lib/game/config/server/configLoader.server";
+import { getBalance } from "@/lib/game/config/balance/balanceConfig";
 import { loadInvestigationFullConfig } from "./configLoader";
+
+/**
+ * DB-driven starting money (game_config_game → balance.offline.startingMoney).
+ * Returns null when config cannot be loaded or the value is invalid.
+ */
+async function loadStartingMoney(): Promise<number | null> {
+  const load = await ensureConfigLoaded();
+  if (!load.ok) {
+    console.error("[Admin/Investigations] config load failed:", load.error ?? "unknown");
+    return null;
+  }
+  const startingMoney = getBalance().offline.startingMoney;
+  return Number.isFinite(startingMoney) && startingMoney >= 0 ? startingMoney : null;
+}
+
+/**
+ * Validated money cap for an admin reset: server-owned baseline (starting
+ * money at tick 0) + maximum earnable over all recorded ticks.
+ */
+export function computeValidatedMoneyCap(
+  gameState: ServerGameData,
+  elapsedTicks: number,
+  config: GameConfig,
+  startingMoney: number,
+): number {
+  return computeMaxPossibleMoney(gameState, elapsedTicks, config, {
+    baselineMoney: startingMoney,
+  });
+}
 
 interface ResetMoneyBody {
   action: "reset-money";
@@ -72,7 +105,7 @@ async function resetMoney(
   try {
     const { data: serverState, error: stateError } = await supabase
       .from("server_game_state")
-      .select("money, full_state, game_tick")
+      .select("money, full_state, game_tick, state_version")
       .eq("user_id", userId)
       .single();
 
@@ -86,6 +119,28 @@ async function resetMoney(
       );
     }
 
+    // Fail closed on corrupt server state — never substitute defaults.
+    const gameState = serverState.full_state as ServerGameData;
+    const currentMoney = Number(gameState?.money);
+    const elapsedTicks = Number(serverState.game_tick);
+    const stateVersion = Number(serverState.state_version);
+    if (
+      !Number.isFinite(currentMoney) ||
+      !Number.isInteger(elapsedTicks) || elapsedTicks < 0 ||
+      !Number.isInteger(stateVersion) || stateVersion < 0
+    ) {
+      console.error("[Admin/Investigations] Invalid server state for money reset", {
+        userId,
+        money: gameState?.money,
+        game_tick: serverState.game_tick,
+        state_version: serverState.state_version,
+      });
+      return NextResponse.json(
+        { error: "Invalid server game state", code: "INVALID_SERVER_STATE" },
+        { status: 503 },
+      );
+    }
+
     const config = await loadInvestigationFullConfig();
     if (!config) {
       return NextResponse.json(
@@ -94,27 +149,47 @@ async function resetMoney(
       );
     }
 
-    const gameState = serverState.full_state as ServerGameData;
-    const currentMoney = gameState.money;
-    const elapsedTicks =
-      typeof serverState.game_tick === "number"
-        ? serverState.game_tick
-        : gameState.gameTick || 0;
-    const maxMoney = computeMaxPossibleMoney(gameState, elapsedTicks, config);
-    const resetMoneyValue =
-      currentMoney > maxMoney ? maxMoney : currentMoney;
+    // The validated amount is anchored on a server-owned baseline — the
+    // configured starting money at tick 0 — plus the most the player could
+    // have earned over all recorded ticks. Never anchored on the money under
+    // test (SERVER_TIME_AUDIT T7), so a reset CAN lower inflated money.
+    const startingMoney = await loadStartingMoney();
+    if (startingMoney === null) {
+      return NextResponse.json(
+        { error: "Game config unavailable - cannot compute max money", code: "CONFIG_UNAVAILABLE" },
+        { status: 503 },
+      );
+    }
+    const maxMoney = computeValidatedMoneyCap(gameState, elapsedTicks, config, startingMoney);
+    const resetMoneyValue = Math.min(currentMoney, maxMoney);
+    const wasOverMax = currentMoney > maxMoney;
+
+    const nowIso = await getServerNowISOOrNull(supabase);
+    if (!nowIso) {
+      return NextResponse.json(
+        { error: "Server time unavailable", code: "SERVER_TIME_UNAVAILABLE" },
+        { status: 503 },
+      );
+    }
+
     const updatedFullState = {
       ...gameState,
       money: resetMoneyValue,
     };
 
-    const { error: updateError } = await supabase
+    // Optimistic lock: a concurrent tick/action write between the read and
+    // this update makes the reset retry instead of clobbering newer state.
+    const { data: updatedRow, error: updateError } = await supabase
       .from("server_game_state")
       .update({
         money: resetMoneyValue,
         full_state: updatedFullState,
+        state_version: stateVersion + 1,
       })
-      .eq("user_id", userId);
+      .eq("user_id", userId)
+      .eq("state_version", stateVersion)
+      .select("state_version")
+      .maybeSingle();
 
     if (updateError) {
       console.error(
@@ -122,11 +197,14 @@ async function resetMoney(
         updateError.message,
       );
       return NextResponse.json(
-        {
-          error: "Failed to update game state",
-          message: updateError.message,
-        },
+        { error: "Failed to update game state", code: "UPDATE_FAILED" },
         { status: 500 },
+      );
+    }
+    if (!updatedRow) {
+      return NextResponse.json(
+        { error: "Game state changed during reset — retry", code: "STATE_VERSION_CONFLICT" },
+        { status: 409 },
       );
     }
 
@@ -137,18 +215,30 @@ async function resetMoney(
         previous_money: currentMoney,
         reset_money: resetMoneyValue,
         max_possible_money: maxMoney,
-        was_over_max: currentMoney > maxMoney,
+        starting_money: startingMoney,
+        was_over_max: wasOverMax,
         admin_id: admin.id,
         admin_email: admin.email,
       },
-      game_tick: gameState.gameTick || 0,
-      created_at: new Date().toISOString(),
+      game_tick: elapsedTicks,
+      created_at: nowIso,
     });
 
     if (logError) {
       console.error(
         "[Admin/Investigations] Failed to log admin_money_reset:",
         logError.message,
+      );
+      // Mutation applied but player-facing audit row missing: do not
+      // report success.
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Audit log write failed — action not confirmed",
+          code: "ADMIN_AUDIT_LOG_FAILED",
+          actionType: "admin_money_reset",
+        },
+        { status: 500 },
       );
     }
 
@@ -160,7 +250,8 @@ async function resetMoney(
         previous_money: currentMoney,
         reset_money: resetMoneyValue,
         max_possible_money: maxMoney,
-        was_over_max: currentMoney > maxMoney,
+        starting_money: startingMoney,
+        was_over_max: wasOverMax,
       },
     });
 
@@ -171,9 +262,10 @@ async function resetMoney(
       previousMoney: currentMoney,
       resetMoney: resetMoneyValue,
       maxPossibleMoney: maxMoney,
-      wasOverMax: currentMoney > maxMoney,
+      wasOverMax,
     });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Investigations] Error in reset-money:", err);
     return NextResponse.json(
       {
@@ -218,7 +310,7 @@ async function lockAccount(
       return NextResponse.json(
         {
           error: "Failed to lock account",
-          message: rpcError.message,
+          message: "Account lock could not be applied",
         },
         { status: 500 },
       );
@@ -238,6 +330,7 @@ async function lockAccount(
       reason: body.reason,
     });
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Investigations] Error in lock-account:", err);
     return NextResponse.json(
       {

@@ -1,8 +1,14 @@
 import { NextResponse } from "next/server";
 import { verifyAdmin, withSecurityHeaders } from "@/lib/auth/admin";
 import { requireAdminWrite } from "@/lib/auth/admin-route-guards";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
-import { getLatestMarketStateExtended, updateMarketCircuitBreakers } from "@/lib/db/game/market";
+import { auditOrFailure, logAdminAction } from "@/lib/auth/admin-helpers";
+import {
+  getLatestMarketStateExtended,
+  loadLatestMarketStateExtended,
+  updateMarketCircuitBreakers,
+} from "@/lib/db/game/market";
+import { getDbClient } from "@/lib/db/access";
+import { getServerNowISOOrNull } from "@/lib/auth/serverTime";
 import { listAllMarketConfig } from "@/lib/db/config/configMarket";
 
 interface ConfigRow {
@@ -109,27 +115,61 @@ export async function POST() {
   const writeError = await requireAdminWrite(authResult.admin);
   if (writeError) return writeError;
 
-  const marketState = await getLatestMarketStateExtended();
+  // Fail closed: a DB read error must not be reported as "nothing to clear".
+  const loaded = await loadLatestMarketStateExtended();
+  if (!loaded.ok) {
+    return withSecurityHeaders(
+      NextResponse.json(
+        { success: false, error: 'Market state unavailable', code: 'MARKET_STATE_UNAVAILABLE' },
+        { status: 503 },
+      ),
+    );
+  }
+  const marketState = loaded.state;
   if (!marketState) {
     return withSecurityHeaders(
       NextResponse.json({ success: true, message: 'No market state to clear' }),
     );
   }
 
+  // cleared_at / updated_at come from the authoritative DB clock.
+  const supabase = getDbClient();
+  const nowIso = supabase ? await getServerNowISOOrNull(supabase) : null;
+  if (!nowIso) {
+    return withSecurityHeaders(
+      NextResponse.json(
+        { success: false, error: 'Server time unavailable', code: 'SERVER_TIME_UNAVAILABLE' },
+        { status: 503 },
+      ),
+    );
+  }
+
   const breakers = marketState.circuit_breakers ?? {};
   const clearedBreakers: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(breakers as Record<string, { active?: boolean }>)) {
-    clearedBreakers[key] = { ...val, active: false, cleared_at: new Date().toISOString() };
+    clearedBreakers[key] = { ...val, active: false, cleared_at: nowIso };
   }
 
-  // We need to update by tick (not id) — use direct query since the helper updates by id=1.
-  // The single-row server_market_state has id=1 always, so this is equivalent.
-  await updateMarketCircuitBreakers(clearedBreakers);
-  await logAdminAction({
-    adminId: authResult.admin.id,
-    actionType: "market.clear_circuit_breakers",
-    details: { clearedBreakers },
-  });
+  // The single-row server_market_state has id=1 always (helper updates by id).
+  const updated = await updateMarketCircuitBreakers(clearedBreakers, nowIso);
+  if (!updated) {
+    console.error('[Admin/Market] Failed to clear circuit breakers');
+    return withSecurityHeaders(
+      NextResponse.json(
+        { success: false, error: 'Failed to clear circuit breakers', code: 'CIRCUIT_BREAKER_UPDATE_FAILED' },
+        { status: 500 },
+      ),
+    );
+  }
+
+  const auditFailure = await auditOrFailure(() =>
+    logAdminAction({
+      adminId: authResult.admin.id,
+      actionType: "market.clear_circuit_breakers",
+      details: { clearedBreakers },
+    }),
+  );
+  if (auditFailure) return withSecurityHeaders(auditFailure);
 
   const response = NextResponse.json({ success: true, message: 'Circuit breakers cleared' });
   return withSecurityHeaders(response);

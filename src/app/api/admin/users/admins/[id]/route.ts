@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyAdmin, withSecurityHeaders, clearAdminCache } from "@/lib/auth/admin";
-import { getAdminRole, hasRole, logAdminAction } from "@/lib/auth/admin-helpers";
+import { getAdminRole, hasRole, logAdminAction, isAdminAuditLogError, adminAuditFailureResponse } from "@/lib/auth/admin-helpers";
 import {
   isAdminsAvailable,
   getAdminById,
@@ -14,7 +14,6 @@ interface RouteContext {
 /**
  * DELETE /api/admin/users/admins/[id]
  * Remove an admin user by their admin_users table id.
- * Cannot remove admins defined in ADMIN_UIDS env var.
  * Requires super_admin role.
  */
 export async function DELETE(_request: NextRequest, context: RouteContext) {
@@ -50,18 +49,6 @@ export async function DELETE(_request: NextRequest, context: RouteContext) {
       );
     }
 
-    const envAdminUids = (process.env.ADMIN_UIDS || "")
-      .split(",")
-      .map((uid) => uid.trim())
-      .filter(Boolean);
-
-    if (envAdminUids.includes(adminRecord.user_id)) {
-      return NextResponse.json(
-        { error: "Forbidden", message: "Cannot remove env-defined admin. Remove from ADMIN_UIDS env var first." },
-        { status: 403 }
-      );
-    }
-
     if (adminRecord.user_id === authResult.admin.id) {
       return NextResponse.json(
         { error: "Forbidden", message: "Cannot remove yourself as admin" },
@@ -93,6 +80,7 @@ export async function DELETE(_request: NextRequest, context: RouteContext) {
     });
     return withSecurityHeaders(response);
   } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
     console.error("[Admin/Admins] Error removing admin:", err);
     return NextResponse.json(
       { error: "Internal Server Error", message: "Failed to remove admin" },

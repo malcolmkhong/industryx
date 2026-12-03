@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { ClipboardList, Check, ChevronLeft, ChevronRight, RotateCw, Eye, X, AlertCircle, AlertTriangle, ShieldCheck, Shield } from "lucide-react";
+import { ModalShell, ModalTitle } from "@/components/ui/modal-shell";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -401,7 +402,7 @@ export default function InvestigationsPage() {
                         {actionTarget === inv.id ? (
                           <div
                             className="flex flex-col items-end gap-2"
-                            role="dialog"
+                            role="group"
                             aria-label={actionType === "resolve" ? "Resolve investigation" : "Dismiss investigation"}
                           >
                             <div className="flex items-center gap-2 w-full">
@@ -627,16 +628,18 @@ export default function InvestigationsPage() {
       </div>
 
       {/* ─── View Detail Modal ──────────────────────────────────────────── */}
-      {viewTarget && (
-        <div
-          className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="investigation-detail-title"
-        >
-          <div className="bg-background/80 border border-muted-label/40 rounded-xl w-full max-w-lg shadow-2xl max-h-[85vh] overflow-y-auto">
+      <ModalShell
+        open={viewTarget !== null}
+        onClose={() => setViewTarget(null)}
+        overlayClassName="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
+        contentClassName="bg-background/80 border border-muted-label/40 rounded-xl w-full max-w-lg shadow-2xl max-h-[85vh] overflow-y-auto focus:outline-none"
+      >
+        {viewTarget && (
+          <>
             <div className="flex items-center justify-between px-5 py-4 border-b border-muted-label/40 sticky top-0 bg-background/80 z-10">
-              <h3 id="investigation-detail-title" className="text-white font-semibold">Investigation Detail</h3>
+              <ModalTitle asChild>
+                <h3 id="investigation-detail-title" className="text-white font-semibold">Investigation Detail</h3>
+              </ModalTitle>
               <button
                 type="button"
                 onClick={() => setViewTarget(null)}
@@ -705,9 +708,9 @@ export default function InvestigationsPage() {
                 <p className="text-muted-label text-xs font-mono">{viewTarget.user_id}</p>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalShell>
     </>
   );
 }

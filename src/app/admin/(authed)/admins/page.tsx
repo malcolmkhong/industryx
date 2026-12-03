@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { Plus, X, Copy, Trash2, Check, Users, ShieldCheck, Shield } from "lucide-react";
+import { ModalShell, ModalTitle } from "@/components/ui/modal-shell";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -500,17 +501,21 @@ export default function AdminManagementPage() {
       </div>
 
       {/* ─── Add Admin Modal ──────────────────────────────────────────────── */}
-      {showAddModal && (
-        <div
-          className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="add-admin-title"
-        >
-          <div className="bg-background/80 border border-muted-label/40 rounded-xl w-full max-w-md shadow-2xl">
+      <ModalShell
+        open={showAddModal}
+        onClose={() => {
+          setShowAddModal(false);
+          setFormUserId("");
+          setFormEmail("");
+          setFormRole("admin");
+        }}
+        overlayClassName="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
+        contentClassName="bg-background/80 border border-muted-label/40 rounded-xl w-full max-w-md shadow-2xl focus:outline-none"
+      >
             <div className="flex items-center justify-between px-5 py-4 border-b border-muted-label/40">
-              <h3 id="add-admin-title" className="text-white font-semibold">Add Admin User</h3>
-              {/* id matches aria-labelledby on the modal wrapper below */}
+              <ModalTitle asChild>
+                <h3 id="add-admin-title" className="text-white font-semibold">Add Admin User</h3>
+              </ModalTitle>
               <button
                 type="button"
                 onClick={() => {
@@ -636,25 +641,24 @@ export default function AdminManagementPage() {
                 )}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </ModalShell>
 
       {/* ─── Remove Confirmation Modal ────────────────────────────────────── */}
-      {removeTarget && (
-        <div
-          className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
-          role="alertdialog"
-          aria-modal="true"
-          aria-labelledby="remove-admin-title"
-          aria-describedby="remove-admin-desc"
-        >
-          <div className="bg-background/80 border border-muted-label/40 rounded-xl w-full max-w-sm shadow-2xl">
+      <ModalShell
+        open={removeTarget !== null}
+        onClose={() => setRemoveTarget(null)}
+        overlayClassName="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
+        contentClassName="bg-background/80 border border-muted-label/40 rounded-xl w-full max-w-sm shadow-2xl focus:outline-none"
+      >
+        {removeTarget && (
+          <>
             <div className="p-6 text-center">
               <div className="w-12 h-12 rounded-full bg-danger/10 flex items-center justify-center mx-auto mb-4" aria-hidden="true">
                 <Trash2 size={24} className="text-danger" />
               </div>
-              <h3 id="remove-admin-title" className="text-white font-semibold text-lg mb-2">Remove Admin</h3>
+              <ModalTitle asChild>
+                <h3 id="remove-admin-title" className="text-white font-semibold text-lg mb-2">Remove Admin</h3>
+              </ModalTitle>
               <p id="remove-admin-desc" className="text-muted-label text-sm mb-1">
                 Are you sure you want to remove this admin?
               </p>
@@ -688,9 +692,9 @@ export default function AdminManagementPage() {
                 )}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalShell>
     </>
   );
 }

@@ -24,7 +24,7 @@
 import { NextResponse } from "next/server";
 import { verifyAdmin, withSecurityHeaders } from "@/lib/auth/admin";
 import { requireAdminWrite } from "@/lib/auth/admin-route-guards";
-import { logAdminAction } from "@/lib/auth/admin-helpers";
+import { auditOrFailure, logAdminAction } from "@/lib/auth/admin-helpers";
 import { invalidateCanonicalInitialStateCache } from "@/lib/db/infra/initialState.server";
 import { invalidateGameConfigCache } from "@/lib/db/infra/gameConfigCache.server";
 
@@ -48,11 +48,14 @@ export async function POST() {
   invalidateCanonicalInitialStateCache();
   invalidateGameConfigCache();
 
-  await logAdminAction({
-    adminId: authResult.admin.id,
-    actionType: "system.clear_canonical_cache",
-    details: { reason: "manual_admin_flush" },
-  });
+  const auditFailure = await auditOrFailure(() =>
+    logAdminAction({
+      adminId: authResult.admin.id,
+      actionType: "system.clear_canonical_cache",
+      details: { reason: "manual_admin_flush" },
+    }),
+  );
+  if (auditFailure) return withSecurityHeaders(auditFailure);
 
   return withSecurityHeaders(
     NextResponse.json({

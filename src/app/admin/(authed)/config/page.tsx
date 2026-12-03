@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { Database, Search, Plus, Pencil, Trash2, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X, Check, Menu } from "lucide-react";
+import { ModalShell, ModalTitle } from "@/components/ui/modal-shell";
 import { getTableConfig, type TableConfig, type ColumnConfig } from "@/lib/config/tables";
 
 // ─── Types ────────────────────────────────────────────────────────────────
@@ -751,21 +752,22 @@ export default function ConfigTablesPage() {
       </main>
 
       {/* ─── Create/Edit Modal ──────────────────────────────────────────── */}
-      {modalMode && currentTableConfig && (
-        <div
-          className="fixed inset-0 z-50 flex items-start justify-center pt-[5vh] sm:pt-[10vh]"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="config-modal-title"
-        >
-          <div className="absolute inset-0 bg-black/70" onClick={closeModal} onKeyDown={(e) => { if (e.key === 'Escape') closeModal(); }} role="button" tabIndex={0} aria-label="Close" />
-          <div className="relative w-full max-w-2xl mx-4 bg-background/80 border border-muted-label/40 rounded-xl shadow-2xl max-h-[85vh] flex flex-col">
+      <ModalShell
+        open={Boolean(modalMode && currentTableConfig)}
+        onClose={closeModal}
+        overlayClassName="fixed inset-0 z-50 flex items-start justify-center pt-[5vh] sm:pt-[10vh] bg-black/70"
+        contentClassName="relative w-full max-w-2xl mx-4 bg-background/80 border border-muted-label/40 rounded-xl shadow-2xl max-h-[85vh] flex flex-col focus:outline-none"
+      >
+        {modalMode && currentTableConfig && (
+          <>
             <div className="flex items-center justify-between px-6 py-4 border-b border-muted-label/40 shrink-0">
               <div className="flex items-center gap-2">
                 <span className="text-lg" aria-hidden="true">{currentTableConfig.icon}</span>
-                <h3 id="config-modal-title" className="text-white font-semibold">
-                  {modalMode === "create" ? "Add Row" : "Edit Row"} — {currentTableConfig.displayName}
-                </h3>
+                <ModalTitle asChild>
+                  <h3 id="config-modal-title" className="text-white font-semibold">
+                    {modalMode === "create" ? "Add Row" : "Edit Row"} — {currentTableConfig.displayName}
+                  </h3>
+                </ModalTitle>
               </div>
               <button
                 type="button"
@@ -902,27 +904,27 @@ export default function ConfigTablesPage() {
                 {saving ? "Saving..." : modalMode === "create" ? "Create" : "Save Changes"}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalShell>
 
       {/* ─── Delete Confirmation Dialog ─────────────────────────────────── */}
-      {deleteTarget && currentTableConfig && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
-          role="alertdialog"
-          aria-modal="true"
-          aria-labelledby="config-delete-title"
-          aria-describedby="config-delete-desc"
-        >
-          <div className="absolute inset-0 bg-black/70" onClick={() => setDeleteTarget(null)} onKeyDown={(e) => { if (e.key === 'Escape') setDeleteTarget(null); }} role="button" tabIndex={0} aria-label="Close" />
-          <div className="relative w-full max-w-md mx-4 bg-background/80 border border-muted-label/40 rounded-xl shadow-2xl p-6">
+      <ModalShell
+        open={Boolean(deleteTarget && currentTableConfig)}
+        onClose={() => setDeleteTarget(null)}
+        overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/70"
+        contentClassName="relative w-full max-w-md mx-4 bg-background/80 border border-muted-label/40 rounded-xl shadow-2xl p-6 focus:outline-none"
+      >
+        {deleteTarget && currentTableConfig && (
+          <>
             <div className="flex items-start gap-4">
               <div className="w-10 h-10 rounded-full bg-danger/10 flex items-center justify-center shrink-0" aria-hidden="true">
                 <Trash2 size={14} />
               </div>
               <div>
-                <h3 id="config-delete-title" className="text-white font-semibold mb-1">Delete Row</h3>
+                <ModalTitle asChild>
+                  <h3 id="config-delete-title" className="text-white font-semibold mb-1">Delete Row</h3>
+                </ModalTitle>
                 <p id="config-delete-desc" className="text-muted-label text-sm">
                   Are you sure you want to delete this record? This action cannot be undone.
                 </p>
@@ -949,9 +951,9 @@ export default function ConfigTablesPage() {
                 {deleting ? "Deleting..." : "Delete"}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalShell>
     </div>
   );
 }

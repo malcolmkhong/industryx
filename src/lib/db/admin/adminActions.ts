@@ -39,29 +39,50 @@ export interface LogAdminActionParams {
 }
 
 /**
+ * Thrown when an admin audit row cannot be written. Admin mutations MUST
+ * NOT report success without an audit trail (RULES: privileged actions
+ * require audit logging + fail-closed errors), so this propagates to the
+ * route, whose error handling turns it into a non-success response.
+ */
+export class AdminAuditLogError extends Error {
+  readonly code = 'ADMIN_AUDIT_LOG_FAILED' as const;
+  readonly actionType: string;
+
+  constructor(actionType: string, cause?: unknown) {
+    super(`Admin audit log write failed for "${actionType}"`);
+    this.name = 'AdminAuditLogError';
+    this.actionType = actionType;
+    if (cause !== undefined) {
+      (this as { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
+export function isAdminAuditLogError(err: unknown): err is AdminAuditLogError {
+  return err instanceof AdminAuditLogError;
+}
+
+/**
  * Insert a row into admin_actions for audit logging. Used by all
  * admin mutation routes.
  *
- * Preserves the original behavior from auth-helpers.ts:
- *   - Never throws — logs the error to console and returns void.
  *   - Defaults targetUserId to null when not provided.
  *   - Defaults details to {} when not provided.
- *   - Suppresses errors so audit-logging failures don't break the
- *     primary admin action.
+ *   - Fails closed: throws `AdminAuditLogError` when the insert fails or
+ *     the client cannot be created, so callers never report success for
+ *     an unaudited admin mutation.
  */
 export async function logAdminAction(params: LogAdminActionParams): Promise<void> {
+  let error: { message: string } | null;
   try {
     const supabase = await createClient();
-    const { error } = await supabase.from('admin_actions').insert({
+    const result = await supabase.from('admin_actions').insert({
           admin_user_id: params.adminId,
           target_user_id: params.targetUserId ?? null,
           action_type: params.actionType,
           details: asFullState(params.details ?? {}),
         } satisfies AdminActionInsert);
-
-    if (error) {
-      console.error('[AdminActions] Failed to log admin action:', error.message);
-    }
+    error = result.error;
   } catch (err) {
     console.error(
       '[AdminActions] Failed to log admin action:',
@@ -70,6 +91,12 @@ export async function logAdminAction(params: LogAdminActionParams): Promise<void
       params.adminId,
       err
     );
+    throw new AdminAuditLogError(params.actionType, err);
+  }
+
+  if (error) {
+    console.error('[AdminActions] Failed to log admin action:', params.actionType, error.message);
+    throw new AdminAuditLogError(params.actionType, error);
   }
 }
 
@@ -163,19 +190,29 @@ export interface LogAdminActionResourceParams {
  * market.create_resource, market.update_resource). Distinct from
  * `logAdminAction` because the schema uses `target_id` (string) instead
  * of `target_user_id` (uuid) for non-user resources.
+ *
+ * Fails closed like `logAdminAction`: throws `AdminAuditLogError`.
  */
 export async function logAdminActionResource(
   params: LogAdminActionResourceParams,
 ): Promise<void> {
-  const supabase = await createClient();
-  const { error } = await supabase.from('admin_actions').insert({
-    admin_user_id: params.adminId,
-    action_type: params.actionType,
-    target_id: params.targetId,
-    payload: params.payload ?? {},
-    ip_address: params.ipAddress ?? null,
-  });
+  let error: { message: string } | null;
+  try {
+    const supabase = await createClient();
+    const result = await supabase.from('admin_actions').insert({
+      admin_user_id: params.adminId,
+      action_type: params.actionType,
+      target_id: params.targetId,
+      payload: asFullState(params.payload ?? {}),
+      ip_address: params.ipAddress ?? null,
+    });
+    error = result.error;
+  } catch (err) {
+    console.error('[AdminActions] Resource audit insert failed:', params.actionType, err);
+    throw new AdminAuditLogError(params.actionType, err);
+  }
   if (error) {
-    console.error('[AdminActions] Resource audit insert failed:', error.message);
+    console.error('[AdminActions] Resource audit insert failed:', params.actionType, error.message);
+    throw new AdminAuditLogError(params.actionType, error);
   }
 }
