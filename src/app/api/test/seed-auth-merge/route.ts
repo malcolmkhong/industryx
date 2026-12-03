@@ -8,8 +8,9 @@
 // `OK_ARCHIVED_GUEST` branch when AuthProvider.bootstrap() calls
 // /api/auth/bootstrap.
 //
-// Gated by NODE_ENV !== 'production' (and the /test/* path is only
-// accessible in non-prod deploys per the route prefix).
+// Gated by isTestEndpointEnabled(): 404 unless E2E_TEST_ENDPOINTS=1 on a
+// non-production server (NODE_ENV and VERCEL_ENV). Playwright sets the flag
+// in its webServer env.
 //
 // What's seeded:
 //   1. Auth user via supabase.auth.admin.createUser (email confirmed).
@@ -39,6 +40,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getDbClient } from '@/lib/db/access';
 import { checkRateLimit, RATE_LIMITS } from "@/lib/auth/rateLimiter";
+import { isTestEndpointEnabled } from "@/lib/auth/testEndpointGate.server";
 
 export const dynamic = "force-dynamic";
 
@@ -79,10 +81,6 @@ interface SeedResponse {
   omitGuest: boolean;
 }
 
-function isProductionEnv(): boolean {
-  return process.env.NODE_ENV === "production";
-}
-
 /**
  * Best-effort project-ref extraction from the Supabase URL.
  * URL shape: https://<project-ref>.supabase.co
@@ -105,12 +103,11 @@ function jsonError(message: string, status = 503): NextResponse {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  // Fail-closed: never let this run in production builds.
-  if (isProductionEnv()) {
-    return NextResponse.json(
-      { ok: false, error: "test endpoint disabled in production" },
-      { status: 404 },
-    );
+  // Fail-closed: 404 unless the explicit E2E opt-in flag is set on a
+  // non-production server (see testEndpointGate.server.ts). The body does
+  // not reveal that the route exists.
+  if (!isTestEndpointEnabled()) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
   const supabase = getDbClient();
@@ -313,21 +310,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (bindingError && !bindingError.message.includes("duplicate")) {
       return jsonError(`binding insert failed: ${bindingError.message}`);
     }
-  }
-
-  // ── 5. device_bindings active_guest for our device ────────────────
-  const { error: bindingError } = await supabase
-    .from("device_bindings")
-    .insert({
-      device_id: deviceId,
-      user_id: guestUserId,
-      binding_type: "active_guest",
-      status: "active",
-    });
-  if (bindingError && !bindingError.message.includes("duplicate")) {
-    return jsonError(
-      `binding insert failed: ${bindingError.message}`,
-    );
   }
 
   // ── 6. Mint a session token for the auth user ─────────────────────

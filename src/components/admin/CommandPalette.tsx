@@ -5,6 +5,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search } from 'lucide-react';
 import { ADMIN_NAV_TREE, type NavTreeGroup, type NavTreePage } from '@/lib/admin/navTree';
+import { ModalShell, ModalTitle } from '@/components/ui/modal-shell';
 
 export function CommandPalette() {
   const router = useRouter();
@@ -33,15 +34,11 @@ export function CommandPalette() {
         setQuery('');
         setSelectedIndex(0);
       }
-      if (e.key === 'Escape') setOpen(false);
+      // Escape is handled by the Radix dialog (ModalShell).
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, []);
-
-  useEffect(() => {
-    if (open) inputRef.current?.focus();
-  }, [open]);
 
   const navigate = useCallback(
     (href: string) => {
@@ -63,18 +60,18 @@ export function CommandPalette() {
     }
   };
 
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command palette"
+    <ModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      overlayClassName="fixed inset-0 z-50 flex items-start justify-center pt-[15vh] bg-black/60"
+      contentClassName="relative w-full max-w-lg bg-background/80 border border-muted-label/30 rounded-xl shadow-2xl overflow-hidden focus:outline-none"
+      onOpenAutoFocus={(e) => {
+        e.preventDefault();
+        inputRef.current?.focus();
+      }}
     >
-      <button type="button" className="absolute inset-0 bg-black/60 cursor-default" onClick={() => setOpen(false)} aria-label="Close palette" />
-
-      <div className="relative w-full max-w-lg bg-background/80 border border-muted-label/30 rounded-xl shadow-2xl overflow-hidden">
+        <ModalTitle className="sr-only">Command palette</ModalTitle>
         <div className="flex items-center gap-3 px-4 py-3 border-b border-muted-label/40">
           <Search className="w-4 h-4 text-muted-label shrink-0" aria-hidden="true" />
           <input
@@ -125,7 +122,6 @@ export function CommandPalette() {
           <span>↵ Open</span>
           <span>Esc Close</span>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

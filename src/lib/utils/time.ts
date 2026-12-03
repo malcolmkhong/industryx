@@ -112,36 +112,55 @@ export interface WorldClockDescriptor {
   readonly displayTimezoneOffsetHours: number;
 }
 
+/**
+ * Display offset of the shared world clock, hours east of UTC.
+ *
+ * SERVER_TIME_AUDIT D4: the world clock is UTC. It used to be a
+ * hard-coded GMT+8 with no documented reason, which put the visible
+ * "midnight" eight hours away from the real day boundary (the daily
+ * reward day key is the UTC date of Postgres `now_iso()`). Keeping the
+ * header on UTC means 00:00 on the clock IS the daily reset. Change
+ * this constant (and the "UTC" in DesktopHeader's clock aria-label) if
+ * the product wants a different world zone.
+ */
+export const WORLD_CLOCK_DISPLAY_UTC_OFFSET_HOURS = 0;
+
 export const DEFAULT_WORLD_CLOCK: WorldClockDescriptor = {
   epochMs: Date.parse("2026-01-01T00:00:00.000Z"),
   ticksPerSecond: 1,
-  displayTimezoneOffsetHours: 8,
+  displayTimezoneOffsetHours: WORLD_CLOCK_DISPLAY_UTC_OFFSET_HOURS,
 };
 
+/** Placeholder shown until the client has a server time sample. */
+export const WORLD_CLOCK_UNKNOWN = "--:--";
+
 /**
- * Phase 9 (world-clock refactor): render an in-game tick as a
- * wall-clock time using the canonical world clock.
+ * Render the shared world clock ("HH:MM") for a server-anchored UTC
+ * instant.
  *
- * Replaces `formatClock(new Date())` in client game UI so the
- * player never sees a local-clock-skewed timer. The clock anchor
- * is the server's `now_iso()` so two players on different devices
- * see the same time at the same instant.
+ * SERVER_TIME_AUDIT D4: the input is the SERVER's current UTC time
+ * (estimated on the client from a server time sample + a monotonic
+ * clock, see `src/lib/hooks/page/worldClock`), NOT a player's
+ * `gameTick` — game ticks are per player (they start at account
+ * creation and run at the player's game speed), so mapping them onto a
+ * wall clock made two players at the same instant see different times.
+ * Never pass the device clock (`Date.now()`) here.
  *
- * @param displayTick current server-authoritative game tick
- * @param worldClock   canonical clock descriptor (defaults to
- *                     DEFAULT_WORLD_CLOCK so callers don't have
- *                     to thread the whole object)
+ * Host-TZ independent: pure UTC math plus the descriptor's fixed offset.
+ *
+ * @param worldUtcMs server-anchored UTC epoch ms; `null` / non-finite →
+ *                   `WORLD_CLOCK_UNKNOWN` (no server time yet).
+ * @param worldClock canonical clock descriptor (display offset).
  */
 export function formatWorldClock(
-  displayTick: number,
+  worldUtcMs: number | null,
   worldClock: WorldClockDescriptor = DEFAULT_WORLD_CLOCK,
 ): string {
-  const secondsSinceEpoch =
-    worldClock.epochMs / 1000 + displayTick / worldClock.ticksPerSecond;
-  const wallMsUtc = secondsSinceEpoch * 1000;
-  // Shift to the display timezone (e.g. GMT+8).
+  if (worldUtcMs == null || !Number.isFinite(worldUtcMs)) {
+    return WORLD_CLOCK_UNKNOWN;
+  }
   const offsetMs = worldClock.displayTimezoneOffsetHours * 3_600_000;
-  const local = new Date(wallMsUtc + offsetMs);
+  const local = new Date(worldUtcMs + offsetMs);
   const h = local.getUTCHours().toString().padStart(2, "0");
   const m = local.getUTCMinutes().toString().padStart(2, "0");
   return `${h}:${m}`;
@@ -231,18 +250,29 @@ function assertValidClock(clock: ClockShape): void {
     clock === null ||
     !Number.isFinite(clock.epochMs)
   ) {
-    throw new Error(
+    throw new RangeError(
       `utcMsToTick failed: clock.epochMs must be a finite number (got ${String(
         (clock as { epochMs?: unknown })?.epochMs,
       )})`,
     );
   }
   const rate = (clock as WorldClockDescriptor).ticksPerSecond;
-  if (rate !== undefined && (typeof rate !== "number" || rate <= 0)) {
-    throw new Error(
-      `utcMsToTick failed: clock.ticksPerSecond must be a positive number (got ${String(rate)})`,
+  // SERVER_TIME_AUDIT D3: NaN / Infinity / 0 / negative rates are rejected
+  // (`NaN <= 0` is false, so the finiteness check is required).
+  if (
+    rate !== undefined &&
+    (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0)
+  ) {
+    throw new RangeError(
+      `utcMsToTick failed: clock.ticksPerSecond must be a finite number > 0 (got ${String(rate)})`,
     );
   }
+}
+
+/** Resolve the validated tick rate (default 1 tick/s). Throws RangeError. */
+function resolveTickRate(clock: ClockShape): number {
+  assertValidClock(clock);
+  return (clock as WorldClockDescriptor).ticksPerSecond ?? 1;
 }
 
 /**
@@ -256,8 +286,12 @@ function assertValidClock(clock: ClockShape): void {
  * resolver catches and falls through to `clockDegraded=true`.
  */
 export function utcMsToTick(epochMs: number, clock: ClockShape): number {
-  assertValidClock(clock);
-  const rate = (clock as WorldClockDescriptor).ticksPerSecond ?? 1;
+  const rate = resolveTickRate(clock);
+  if (!Number.isFinite(epochMs)) {
+    throw new RangeError(
+      `utcMsToTick failed: epochMs must be a finite number (got ${String(epochMs)})`,
+    );
+  }
   return Math.max(0, Math.floor(((epochMs - clock.epochMs) * rate) / 1000));
 }
 
@@ -266,9 +300,18 @@ export function utcMsToTick(epochMs: number, clock: ClockShape): number {
  * UTC epoch (ms). Used by the market-event resolution path to
  * reconstruct expiresAt for downstream consumers that still expect
  * an ISO timestamp.
+ *
+ * Throws RangeError (same contract as `utcMsToTick`) for a malformed
+ * clock (non-finite epoch, rate not finite > 0) or a non-finite tick, so
+ * it can never return NaN / Infinity.
  */
 export function tickToUtcMs(tick: number, clock: ClockShape): number {
-  const rate = (clock as WorldClockDescriptor).ticksPerSecond ?? 1;
+  const rate = resolveTickRate(clock);
+  if (!Number.isFinite(tick)) {
+    throw new RangeError(
+      `tickToUtcMs failed: tick must be a finite number (got ${String(tick)})`,
+    );
+  }
   return Math.floor(clock.epochMs + (tick * 1000) / rate);
 }
 

@@ -39,6 +39,10 @@
 import { useEffect, useRef } from "react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useGameStore } from "@/lib/game/state/store";
+import {
+  recordServerDateHeaderSample,
+  recordServerIsoSample,
+} from "@/lib/hooks/page/worldClock/serverClockStore";
 
 const POST_INTERVAL_MS = 30_000;
 const VISIBILITY_HIDDEN_MS_THRESHOLD = 5 * 60_000; // 5 min
@@ -76,14 +80,31 @@ export function useSessionHeartbeat(): void {
       if (cancelled) return;
       if (document.visibilityState !== "visible") return; // don't ping while tab hidden
       try {
+        const sentAtPerfMs = performance.now();
         const r = await fetch("/api/game/session/heartbeat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(collectPayload()),
           credentials: "same-origin",
         });
+        const receivedAtPerfMs = performance.now();
         if (r.ok) {
           lastPostAtRef.current = Date.now();
+          // SERVER_TIME_AUDIT D4: the response's `serverTime` anchors the
+          // header world clock (display only). Fall back to the HTTP Date
+          // header when the body carries no valid timestamp.
+          const body = (await r.json().catch(() => null)) as {
+            serverTime?: unknown;
+          } | null;
+          if (
+            !recordServerIsoSample(body?.serverTime, sentAtPerfMs, receivedAtPerfMs)
+          ) {
+            recordServerDateHeaderSample(
+              r.headers?.get("date"),
+              sentAtPerfMs,
+              receivedAtPerfMs,
+            );
+          }
         }
         // Non-2xx: leave lastPostAtRef as-is; next tick will retry.
       } catch {

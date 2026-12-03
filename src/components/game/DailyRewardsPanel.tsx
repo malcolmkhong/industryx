@@ -2,19 +2,37 @@
 
 import { useGameStore, formatNumber } from '@/lib/game/state/store';
 import { useShallow } from 'zustand/react/shallow';
-import { RESOURCE_META, getStreakMultiplier } from '@/lib/game/config/configCache';
+import { RESOURCE_META, WEEKLY_DAILY_REWARDS, getStreakMultiplier } from '@/lib/game/config/configCache';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Gift, Flame, Lock, Check, Sparkles, Trophy, Calendar, TrendingUp } from 'lucide-react';
 import { useReducedMotion } from '@/components/game/shared/useReducedMotion';
 import { GameIcon } from '@/components/icons';
+import { useConfigVersion } from '@/components/providers/GameConfigProvider';
+import { useDailyRewardSchedule } from '@/lib/hooks/page/useDailyRewardSchedule';
+import { streakSlot } from '@/lib/game/progression/dailyRewards/dailyRewardSchedule';
 
 export default function DailyRewardsPanel() {
+  useConfigVersion();
   const store = useGameStore(useShallow((s) => ({ claimDailyReward: s.claimDailyReward, loginStreak: s.loginStreak })));
   const { loginStreak, claimDailyReward } = store;
   const prefersReducedMotion = useReducedMotion();
 
-  const currentDay = ((loginStreak.currentStreak - 1) % 7) + 1;
+  // Claimable day comes from the shared server rule (getClaimableDailyReward):
+  // the NEW streak's slot when today is unclaimed, the slot claimed today
+  // otherwise. Never the raw `currentStreak` slot (that one is already claimed).
+  const { schedule } = useDailyRewardSchedule();
+  const isClaimable = schedule.status === 'claimable';
+  const currentDay =
+    schedule.status === 'claimable' ||
+    schedule.status === 'claimed_today' ||
+    schedule.status === 'not_configured' ||
+    schedule.status === 'slot_claimed'
+      ? schedule.day
+      : streakSlot(loginStreak.currentStreak);
+  // When claimable, show the track the server will use (fresh week on day 1,
+  // rebuilt track for new players whose stored track is still empty).
+  const weeklyRewards = isClaimable ? schedule.weeklyRewards : loginStreak.weeklyRewards;
   const multiplier = getStreakMultiplier(loginStreak.currentStreak);
 
   const getRewardIcon = (type: string, isJackpot: boolean) => {
@@ -28,7 +46,7 @@ export default function DailyRewardsPanel() {
     }
   };
 
-  const getRewardDescription = (reward: typeof loginStreak.weeklyRewards[0]) => {
+  const getRewardDescription = (reward: Omit<typeof loginStreak.weeklyRewards[0], 'claimed'>) => {
     const isJackpot = reward.day === 7;
     switch (reward.type) {
       case 'money':
@@ -51,9 +69,13 @@ export default function DailyRewardsPanel() {
     return 'text-subtle';
   };
 
-  const nextDayLogin = loginStreak.currentStreak + 1;
-  const nextDayOfWeek = ((nextDayLogin - 1) % 7) + 1;
-  const nextReward = loginStreak.weeklyRewards.find(r => r.day === nextDayOfWeek);
+  // Tomorrow's slot assuming the streak continues: after today's claim the
+  // streak is `currentStreak` (claimed today) or `nextStreak` (claimable now).
+  const streakAfterToday = isClaimable ? schedule.nextStreak : loginStreak.currentStreak;
+  const nextDayOfWeek = streakSlot(streakAfterToday + 1);
+  const nextReward =
+    weeklyRewards.find(r => r.day === nextDayOfWeek) ??
+    WEEKLY_DAILY_REWARDS.find(r => r.day === nextDayOfWeek);
   const nextRewardDesc = nextReward ? getRewardDescription(nextReward) : 'Day 1 Reward';
 
   return (
@@ -100,7 +122,7 @@ export default function DailyRewardsPanel() {
               {loginStreak.longestStreak}
               {loginStreak.longestStreak === loginStreak.currentStreak && loginStreak.currentStreak > 0 && (
                 <span
-                  className="ml-1 text-[9px] text-premium font-bold uppercase tracking-wider"
+                  className="ml-1 text-[11px] text-premium font-bold uppercase tracking-wider"
                   data-testid="personal-best-badge"
                   aria-label="Currently on personal best streak"
                 >
@@ -133,7 +155,7 @@ export default function DailyRewardsPanel() {
         <div className="flex gap-1">
           {Array.from({ length: 7 }, (_, i) => {
             const day = i + 1;
-            const isCompleted = loginStreak.weeklyRewards.find(r => r.day === day)?.claimed;
+            const isCompleted = weeklyRewards.find(r => r.day === day)?.claimed;
             const isCurrent = day === currentDay;
             return (
               <div
@@ -149,7 +171,7 @@ export default function DailyRewardsPanel() {
         </div>
         <div className="flex gap-1 mt-1">
           {Array.from({ length: 7 }, (_, i) => (
-            <div key={i} className="flex-1 text-center text-[9px] text-subtle">
+            <div key={i} className="flex-1 text-center text-[11px] text-subtle">
               {i + 1}
             </div>
           ))}
@@ -158,7 +180,7 @@ export default function DailyRewardsPanel() {
 
       {/* 7 Day Reward Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
-        {loginStreak.weeklyRewards.map((reward) => {
+        {weeklyRewards.map((reward) => {
           const isJackpot = reward.day === 7;
           const isToday = reward.day === currentDay;
           const isClaimed = reward.claimed;
@@ -182,7 +204,7 @@ export default function DailyRewardsPanel() {
             >
               {/* Day Number */}
               <div className="flex items-center justify-between mb-2">
-                <span className={`text-[10px] font-bold ${isJackpot ? 'text-warning' : isToday ? 'text-premium' : 'text-muted-label'}`}>
+                <span className={`text-[11px] font-bold ${isJackpot ? 'text-warning' : isToday ? 'text-premium' : 'text-muted-label'}`}>
                   DAY {reward.day}
                 </span>
                 {isClaimed && (
@@ -221,14 +243,14 @@ export default function DailyRewardsPanel() {
               {/* JACKPOT label */}
               {isJackpot && (
                 <div className="text-center mb-2">
-                  <span className="text-[9px] font-bold text-warning tracking-wider bg-warning/30 px-2 py-0.5 rounded">
+                  <span className="text-[11px] font-bold text-warning tracking-wider bg-warning/30 px-2 py-0.5 rounded">
                     <GameIcon icon="game-icons:sparkles" size={16} className="inline" /> JACKPOT <GameIcon icon="game-icons:sparkles" size={16} className="inline" />
                   </span>
                 </div>
               )}
 
               {/* Claim Button */}
-              {isToday && !isClaimed && (
+              {isClaimable && isToday && !isClaimed && (
                 <Button
                   onClick={() => claimDailyReward(reward.day)}
                   className={`w-full bg-premium hover:bg-premium text-white text-xs h-8${prefersReducedMotion ? '' : ' animate-pulse'}`}
@@ -237,8 +259,8 @@ export default function DailyRewardsPanel() {
                 </Button>
               )}
               {isClaimed && (
-                <div className="w-full h-8 flex items-center justify-center text-[10px] text-success/50 font-medium">
-                  Claimed ✓
+                <div className="w-full h-8 flex items-center justify-center text-[11px] text-success/50 font-medium">
+                  Claimed <Check className="w-3 h-3 ml-0.5" aria-hidden="true" />
                 </div>
               )}
               {isFuture && (
@@ -247,7 +269,7 @@ export default function DailyRewardsPanel() {
                 </div>
               )}
               {isPast && !isClaimed && !isToday && (
-                <div className="w-full h-8 flex items-center justify-center text-[10px] text-muted-label">
+                <div className="w-full h-8 flex items-center justify-center text-[11px] text-muted-label">
                   Missed
                 </div>
               )}
@@ -257,7 +279,7 @@ export default function DailyRewardsPanel() {
       </div>
 
       {/* No rewards generated yet */}
-      {loginStreak.weeklyRewards.length === 0 && (
+      {weeklyRewards.length === 0 && (
         <div className="bg-card border border-muted-label rounded-xl p-8 text-center">
           <Calendar className="w-12 h-12 text-muted-label mx-auto mb-3" />
           <p className="text-subtle text-sm">Start your streak by logging in tomorrow!</p>
@@ -274,23 +296,23 @@ export default function DailyRewardsPanel() {
         <div className="grid grid-cols-3 gap-3">
           <div className={`rounded-lg p-3 text-center border ${loginStreak.currentStreak >= 3 ? 'border-warning/60/40 bg-warning/10' : 'border-muted-label'}`}>
             <div className="text-lg font-bold text-warning">1.5x</div>
-            <div className="text-[10px] text-subtle mt-0.5">3+ Days</div>
+            <div className="text-[11px] text-subtle mt-0.5">3+ Days</div>
             {loginStreak.currentStreak >= 3 && (
-              <div className="text-[9px] text-warning mt-1">✓ Active</div>
+              <div className="text-[11px] text-warning mt-1 inline-flex items-center gap-0.5"><Check className="w-3 h-3" aria-hidden="true" /> Active</div>
             )}
           </div>
           <div className={`rounded-lg p-3 text-center border ${loginStreak.currentStreak >= 5 ? 'border-domain/40 bg-domain/10' : 'border-muted-label'}`}>
             <div className="text-lg font-bold text-domain">2x</div>
-            <div className="text-[10px] text-subtle mt-0.5">5+ Days</div>
+            <div className="text-[11px] text-subtle mt-0.5">5+ Days</div>
             {loginStreak.currentStreak >= 5 && (
-              <div className="text-[9px] text-domain mt-1">✓ Active</div>
+              <div className="text-[11px] text-domain mt-1 inline-flex items-center gap-0.5"><Check className="w-3 h-3" aria-hidden="true" /> Active</div>
             )}
           </div>
           <div className={`rounded-lg p-3 text-center border ${loginStreak.currentStreak >= 7 ? 'border-premium/80/40 bg-premium/20/10' : 'border-muted-label'}`}>
             <div className="text-lg font-bold text-premium">3x</div>
-            <div className="text-[10px] text-subtle mt-0.5">7+ Days</div>
+            <div className="text-[11px] text-subtle mt-0.5">7+ Days</div>
             {loginStreak.currentStreak >= 7 && (
-              <div className="text-[9px] text-premium mt-1">✓ Active</div>
+              <div className="text-[11px] text-premium mt-1 inline-flex items-center gap-0.5"><Check className="w-3 h-3" aria-hidden="true" /> Active</div>
             )}
           </div>
         </div>
@@ -299,7 +321,12 @@ export default function DailyRewardsPanel() {
       {/* Come Back Message */}
       <div className="bg-card border border-brand/20 rounded-xl p-4 text-center">
         <p className="text-sm text-subtle">
-          <GameIcon icon="game-icons:present" size={14} className="inline" /> Come back tomorrow for <span className="text-premium font-medium">Day {nextDayOfWeek}</span> reward!
+          <GameIcon icon="game-icons:present" size={14} className="inline" />{' '}
+          {isClaimable ? (
+            <>Claim today&apos;s <span className="text-premium font-medium">Day {currentDay}</span> reward, then come back tomorrow for <span className="text-premium font-medium">Day {nextDayOfWeek}</span>!</>
+          ) : (
+            <>Come back tomorrow for <span className="text-premium font-medium">Day {nextDayOfWeek}</span> reward!</>
+          )}
         </p>
         <p className="text-xs text-muted-label mt-1">
           {nextRewardDesc}

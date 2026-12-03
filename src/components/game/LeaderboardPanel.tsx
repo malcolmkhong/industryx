@@ -4,8 +4,9 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { formatNumber } from '@/lib/game/state/store';
 import { RANK_THRESHOLDS } from '@/lib/game/config/configCache';
+import { FALLBACK_RANK, findRankForScore } from '@/lib/game/progression/rank/rankProgress';
 import { useLeaderboardPolling } from '@/lib/hooks/page/useLeaderboardPolling';
-import { Trophy, ChevronDown, ChevronUp, Building2, FlaskConical, ScrollText, Coins, Clock, RotateCcw, Loader2, RefreshCw, Crown, Medal, Award, Globe, LogIn, WifiOff } from 'lucide-react';
+import { Trophy, ChevronDown, ChevronUp, Building2, FlaskConical, ScrollText, Coins, Clock, RotateCcw, Loader2, RefreshCw, Crown, Medal, Award, Globe, LogIn, WifiOff, Check } from 'lucide-react';
 import { GameIcon } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -60,14 +61,11 @@ const getRankIcon = (rank: number) => {
 };
 
 
-const getRankForScore = (score: number) => {
-  for (let i = RANK_THRESHOLDS.length - 1; i >= 0; i--) {
-    if (score >= RANK_THRESHOLDS[i].minScore) {
-      return RANK_THRESHOLDS[i];
-    }
-  }
-  return RANK_THRESHOLDS[0];
-};
+// Normalized (sorted, de-duplicated) lookup — runtime config rows may be
+// unordered. FALLBACK_RANK covers an empty / fully-invalid config, which
+// previously returned undefined and crashed on `.icon`.
+const getRankForScore = (score: number) =>
+  findRankForScore(score, RANK_THRESHOLDS) ?? FALLBACK_RANK;
 
 const timeAgo = (dateStr: string): string => {
   const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
@@ -195,7 +193,7 @@ export default function LeaderboardPanel() {
           </Badge>
           {user && (
             <Badge variant="outline" className="text-[10px] border-success/30 text-success bg-success/20">
-              ✓ Signed In
+              <Check className="w-2.5 h-2.5 mr-1" aria-hidden="true" /> Signed In
             </Badge>
           )}
         </div>

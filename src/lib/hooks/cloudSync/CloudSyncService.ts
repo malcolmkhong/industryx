@@ -20,6 +20,26 @@ import type {
   SyncResult,
   LoadResult,
 } from "./types";
+import { applyServerState, useGameStore } from "@/lib/game/state/store";
+import { CLIENT_OWNED_SYNC_FIELDS } from "@/lib/auth/syncSnapshotPolicy";
+
+/**
+ * Server state with the client-owned sync fields (trackedQuest,
+ * autoSellResources, blueprints) replaced by the local store's values.
+ * Used after a 409: everything else stays server-authoritative.
+ */
+export function withLocalClientOwnedFields(
+  serverFullState: Record<string, unknown>,
+  localState: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...serverFullState };
+  for (const field of CLIENT_OWNED_SYNC_FIELDS) {
+    if (field in localState && localState[field] !== undefined) {
+      merged[field] = localState[field];
+    }
+  }
+  return merged;
+}
 
 // Phase 5.5: 60s (was 120s) — halve the data-loss window on browser close.
 // Still bandwith-cheap (1 save per player per minute), still per-player
@@ -51,6 +71,12 @@ export class CloudSyncService {
   private lastSyncAt: number | null = null;
   private lastAutoSaveAt: number | null = null;
   private lastSavedGameTick: number | null = null;
+  // Wall-clock start of the current auto-save window (T2 / audit S1).
+  // Set on hydration and after every save so a fresh session does not
+  // read "never saved" as "0 ms since last save" and stall auto-save.
+  // Kept separate from the public `lastAutoSaveAt`, which only records
+  // real saves for the account settings display.
+  private autoSaveWindowStartAt: number | null = null;
   private autoSaveTimer: ReturnType<typeof setInterval> | null = null;
   private listeners = new Set<Listener>();
   private blockListeners = new Set<BlockListener>();
@@ -62,6 +88,10 @@ export class CloudSyncService {
       // next sign-in must load before saving. Resetting here too because
       // clearPreviousUserState also resets the Zustand store to stub.
       this.isHydrated = false;
+      // The previous user's save markers must not suppress or delay the
+      // next user's first save.
+      this.lastSavedGameTick = null;
+      this.autoSaveWindowStartAt = null;
     }
   }
 
@@ -72,12 +102,58 @@ export class CloudSyncService {
    * been updated with the loaded fullState. Until this is set, save()
    * refuses to write — preventing stub-state wipes during hot reloads,
    * bootstrap races, or slow-network first paints.
+   *
+   * T2 (time audit S2): applying server state is a sync point, exactly
+   * like a successful `load()`, so it also stamps `lastSyncAt` and opens
+   * the auto-save window. Pass the applied server `gameTick` when known:
+   * it is what the server already holds, so an unchanged store is not
+   * re-uploaded by the next auto-save or unload flush.
    */
-  markHydrated(): void {
-    if (!this.isHydrated) {
-      this.isHydrated = true;
-      this.notify();
+  markHydrated(serverGameTick?: number): void {
+    const now = Date.now();
+    this.isHydrated = true;
+    this.lastSyncAt = now;
+    this.autoSaveWindowStartAt = now;
+    if (typeof serverGameTick === "number" && Number.isFinite(serverGameTick)) {
+      this.lastSavedGameTick = serverGameTick;
     }
+    this.notify();
+  }
+
+  /**
+   * Record the server `state_version` the client now mirrors, so the next
+   * save uses it as its CAS base. Live-tick / action / offline responses
+   * bump the version server-side; without this every autosave after one
+   * of them would 409. Monotonic unless `force` (a new authoritative
+   * baseline such as bootstrap or an identity change).
+   */
+  setKnownStateVersion(
+    stateVersion: number | null | undefined,
+    options: { force?: boolean } = {},
+  ): void {
+    if (
+      typeof stateVersion !== "number" ||
+      !Number.isFinite(stateVersion) ||
+      stateVersion < 0
+    ) {
+      return;
+    }
+    const current = this.serverStateVersion;
+    if (!options.force && current !== null && stateVersion <= current) return;
+    if (current === stateVersion) return;
+    this.serverStateVersion = stateVersion;
+    // The hash belongs to the old version; the sync route keys on version.
+    this.serverStateHash = null;
+    this.isServerAuthoritative = true;
+    this.notify();
+  }
+
+  /** Forget the previous identity's server version/hash (identity change). */
+  resetServerAuthority(): void {
+    this.serverStateHash = null;
+    this.serverStateVersion = null;
+    this.isServerAuthoritative = false;
+    this.notify();
   }
 
   isHydratedState(): boolean {
@@ -234,6 +310,14 @@ export class CloudSyncService {
 
   /**
    * Save cloud state. Called by orchestrator on auto-save tick + manual triggers.
+   *
+   * The sync route stores only client-owned settings and requires the
+   * server `state_version` the snapshot is based on (`clientStateVersion`).
+   * An ordinary version race (live tick / action bumped the version since
+   * we last heard it) answers 409 STATE_VERSION_CONFLICT with the server
+   * row: we apply that row, adopt its version and retry ONCE with the same
+   * snapshot (the server only takes the client-owned fields from it). Only
+   * a second consecutive conflict surfaces the MIGRATION_REJECTED banner.
    */
   async save(
     getGameTick: () => number,
@@ -257,123 +341,25 @@ export class CloudSyncService {
     this.isSyncing = true;
     this.notify();
     try {
-      const res = await fetch("/api/game/state/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          userId: this.userId,
-          gameState: getGameState(),
-          clientChecksum: this.serverStateHash || undefined,
-          clientStateVersion: this.serverStateVersion ?? undefined,
-        }),
-      });
-      if (res.status === 409) {
-        const conflictData = await res.json();
-        if (conflictData.code === "STATE_VERSION_CONFLICT") {
-          const serverState = conflictData.serverState as
-            | {
-                fullState?: Record<string, unknown>;
-                stateVersion?: number;
-                stateHash?: string;
-              }
-            | undefined;
-          if (serverState?.fullState) {
-            // Server is authoritative. Hydrate the client immediately from the
-            // server-provided state so the next save attempt doesn't re-send the
-            // same stale tick (which would re-trigger Game-tick-went-backwards
-            // and accumulate cheat flags). This was a missing piece that caused
-            // guest accounts to auto-lock from infinite stale-save retries.
-            const { applyServerState } = await import("@/lib/game/state/store");
-            applyServerState(serverState.fullState);
-            // C5 audit fix: also mark the cloud layer as hydrated.
-            // Without this, if the server's fullState is the canonical
-            // stub (empty gameTick=0, money=initial), the client's
-            // isHydrated is still true from the prior bootstrap, but
-            // the local store is now stub — the next save would ship
-            // the stub and re-trigger the conflict in a loop.
-            this.markHydrated();
-          }
-          this.setServerAuthority({
-            serverStateHash: serverState?.stateHash ?? this.serverStateHash,
-            serverStateVersion:
-              serverState?.stateVersion ?? this.serverStateVersion,
-            isServerAuthoritative: true,
-          });
-          this.setBlocked({
-            isBlocked: true,
-            reason:
-              "Your local state was behind the server. Synced to server version.",
-            code: "MIGRATION_REJECTED",
-            detectedAt: Date.now(),
-          });
-          return {
-            success: false,
-            error: "Server state was newer — synced to server version",
-          };
-        }
+      // The bootstrap response carries `stateVersion` (applied through the
+      // version listener), so this GET is only a fallback for sessions
+      // whose base version is still unknown.
+      if (this.serverStateVersion === null) {
+        const base = await this.refreshBaseFromServer();
+        if (!base.success) return base;
       }
-      if (res.status >= 400) {
-        const body = (await res.json().catch(() => ({}))) as Record<
-          string,
-          unknown
-        >;
-        const mapping = mapSaveErrorToBlock(res.status, body);
-        if (mapping) {
-          this.setBlocked(mapping.blocked);
-          return { success: false, error: mapping.userMessage };
-        }
-        return { success: false, error: `Server error: ${res.status}` };
+      const snapshot = getGameState();
+      const first = await this.postSnapshot(snapshot, getGameTick);
+      if (first.kind !== "conflict") return first.result;
+      if (!first.recovered) {
+        this.showConflictBanner();
+        return first.result;
       }
-      const data = await res.json();
-      const validation = data.validation as
-        | {
-            isValid?: boolean;
-            riskLevel?: "low" | "medium" | "high" | "critical";
-            violations?: string[];
-          }
-        | undefined;
-      if (
-        data.saved &&
-        validation &&
-        validation.riskLevel &&
-        validation.riskLevel !== "low"
-      ) {
-        const violationList = Array.isArray(validation.violations)
-          ? validation.violations
-          : [];
-        const summary =
-          violationList.length > 0
-            ? violationList.join("; ")
-            : "No details provided";
-        if (validation.riskLevel === "critical") {
-          this.setBlocked({
-            isBlocked: true,
-            reason: `Server validation critical: ${summary}`,
-            code: "VALIDATION_FAILED",
-            detectedAt: Date.now(),
-          });
-        }
+      const second = await this.postSnapshot(snapshot, getGameTick);
+      if (second.kind === "conflict") {
+        this.showConflictBanner();
       }
-      if (data.saved) {
-        this.setServerAuthority({
-          serverStateHash:
-            (data.stateHash as string | undefined) ?? this.serverStateHash,
-          serverStateVersion:
-            (data.stateVersion as number | undefined) ??
-            this.serverStateVersion,
-          isServerAuthoritative: true,
-        });
-        this.setBlocked(null);
-        this.lastSyncAt = Date.now();
-        this.lastAutoSaveAt = Date.now();
-        this.lastSavedGameTick = getGameTick();
-        this.notify();
-        return { success: true };
-      }
-      return {
-        success: false,
-        error: (data.error as string | undefined) || "Save failed",
-      };
+      return second.result;
     } catch (err) {
       return {
         success: false,
@@ -383,6 +369,208 @@ export class CloudSyncService {
       this.isSyncing = false;
       this.notify();
     }
+  }
+
+  /** GET the server row to learn the current state_version (and apply it). */
+  private async refreshBaseFromServer(): Promise<SyncResult> {
+    const loaded = await this.load();
+    if (!loaded.success || !loaded.data) {
+      return {
+        success: false,
+        error: loaded.error ?? "Could not load server state version",
+      };
+    }
+    if (this.serverStateVersion === null) {
+      return { success: false, error: "Server did not return a state version" };
+    }
+    // Ordering guard applies: a load older than the store is ignored.
+    applyServerState(loaded.data, undefined, {
+      stateVersion: this.serverStateVersion,
+    });
+    return { success: true };
+  }
+
+  private showConflictBanner(): void {
+    this.setBlocked({
+      isBlocked: true,
+      reason:
+        "Your local state was behind the server. Synced to server version.",
+      code: "MIGRATION_REJECTED",
+      detectedAt: Date.now(),
+    });
+  }
+
+  private async postSnapshot(
+    snapshot: unknown,
+    getGameTick: () => number,
+  ): Promise<
+    | { kind: "done"; result: SyncResult }
+    | { kind: "conflict"; recovered: boolean; result: SyncResult }
+  > {
+    const res = await fetch("/api/game/state/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userId: this.userId,
+        gameState: snapshot,
+        clientChecksum: this.serverStateHash || undefined,
+        clientStateVersion: this.serverStateVersion ?? undefined,
+      }),
+    });
+    if (res.status === 409) {
+      const conflictData = (await res.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (conflictData.code === "STATE_VERSION_CONFLICT") {
+        const recovered = this.recoverFromVersionConflict(conflictData);
+        return {
+          kind: "conflict",
+          recovered,
+          result: {
+            success: false,
+            error: "Server state was newer — synced to server version",
+          },
+        };
+      }
+      return {
+        kind: "done",
+        result: { success: false, error: "Server error: 409" },
+      };
+    }
+    if (res.status >= 400) {
+      const body = (await res.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const mapping = mapSaveErrorToBlock(res.status, body);
+      if (mapping) {
+        this.setBlocked(mapping.blocked);
+        return {
+          kind: "done",
+          result: { success: false, error: mapping.userMessage },
+        };
+      }
+      return {
+        kind: "done",
+        result: { success: false, error: `Server error: ${res.status}` },
+      };
+    }
+    const data = await res.json();
+    const validation = data.validation as
+      | {
+          isValid?: boolean;
+          riskLevel?: "low" | "medium" | "high" | "critical";
+          violations?: string[];
+        }
+      | undefined;
+    if (
+      data.saved &&
+      validation &&
+      validation.riskLevel &&
+      validation.riskLevel !== "low"
+    ) {
+      const violationList = Array.isArray(validation.violations)
+        ? validation.violations
+        : [];
+      const summary =
+        violationList.length > 0
+          ? violationList.join("; ")
+          : "No details provided";
+      if (validation.riskLevel === "critical") {
+        this.setBlocked({
+          isBlocked: true,
+          reason: `Server validation critical: ${summary}`,
+          code: "VALIDATION_FAILED",
+          detectedAt: Date.now(),
+        });
+      }
+    }
+    if (data.saved) {
+      this.setServerAuthority({
+        serverStateHash:
+          (data.stateHash as string | undefined) ?? this.serverStateHash,
+        serverStateVersion:
+          (data.stateVersion as number | undefined) ??
+          this.serverStateVersion,
+        isServerAuthoritative: true,
+      });
+      this.setBlocked(null);
+      const savedAt = Date.now();
+      this.lastSyncAt = savedAt;
+      this.lastAutoSaveAt = savedAt;
+      this.autoSaveWindowStartAt = savedAt;
+      this.lastSavedGameTick = getGameTick();
+      this.notify();
+      return { kind: "done", result: { success: true } };
+    }
+    return {
+      kind: "done",
+      result: {
+        success: false,
+        error: (data.error as string | undefined) || "Save failed",
+      },
+    };
+  }
+
+  /**
+   * Apply the server row from a 409 body and adopt its version. Returns
+   * true when a new CAS base is known, i.e. a retry can succeed.
+   */
+  private recoverFromVersionConflict(
+    conflictData: Record<string, unknown>,
+  ): boolean {
+    const serverState = conflictData.serverState as
+      | {
+          fullState?: Record<string, unknown>;
+          stateVersion?: number;
+          stateHash?: string;
+        }
+      | undefined;
+    const previousVersion = this.serverStateVersion;
+    if (serverState?.fullState) {
+      // Server is authoritative. Hydrate the client immediately from the
+      // server-provided state so the next save attempt doesn't re-send the
+      // same stale tick (which would re-trigger Game-tick-went-backwards
+      // and accumulate cheat flags). This was a missing piece that caused
+      // guest accounts to auto-lock from infinite stale-save retries.
+      // The conflict body is the server's current authoritative row:
+      // install it as a new baseline (bypasses the ordering guard).
+      // Client-owned settings are the exception: the retry re-sends them
+      // and the server stores them, so the store keeps the LOCAL values
+      // (latest player intent, including edits made while the save was in
+      // flight) instead of flashing back to the server's older copy.
+      applyServerState(
+        withLocalClientOwnedFields(
+          serverState.fullState,
+          useGameStore.getState() as unknown as Record<string, unknown>,
+        ),
+        undefined,
+        {
+          reset: true,
+          stateVersion: serverState.stateVersion ?? null,
+        },
+      );
+      // C5 audit fix: also mark the cloud layer as hydrated.
+      // Without this, if the server's fullState is the canonical
+      // stub (empty gameTick=0, money=initial), the client's
+      // isHydrated is still true from the prior bootstrap, but
+      // the local store is now stub — the next save would ship
+      // the stub and re-trigger the conflict in a loop.
+      const serverTick = serverState.fullState.gameTick;
+      this.markHydrated(
+        typeof serverTick === "number" ? serverTick : undefined,
+      );
+    }
+    this.setServerAuthority({
+      serverStateHash: serverState?.stateHash ?? this.serverStateHash,
+      serverStateVersion: serverState?.stateVersion ?? this.serverStateVersion,
+      isServerAuthoritative: true,
+    });
+    return (
+      typeof serverState?.stateVersion === "number" &&
+      serverState.stateVersion !== previousVersion
+    );
   }
 
   /**
@@ -408,10 +596,22 @@ export class CloudSyncService {
       // state_version / last_saved_at reflects current reality and the
       // offline-progress check on reconnect can compute elapsed ticks
       // against an authoritative timestamp.
-      const sinceLastSave = this.lastAutoSaveAt
-        ? Date.now() - this.lastAutoSaveAt
-        : 0;
-      if (sinceLastSave < WALL_CLOCK_FORCE_SAVE_MS) return;
+      //
+      // T2 (audit S1): the window starts at hydration, so a fresh session
+      // saves ~5 min after bootstrap instead of never. No window (never
+      // hydrated) counts as due; save() itself still refuses until
+      // hydrated. A wall clock that jumped backwards restarts the window
+      // rather than stalling saves until it catches up.
+      const now = Date.now();
+      const windowStart = this.autoSaveWindowStartAt;
+      if (windowStart !== null) {
+        const sinceLastSave = now - windowStart;
+        if (sinceLastSave < 0) {
+          this.autoSaveWindowStartAt = now;
+          return;
+        }
+        if (sinceLastSave < WALL_CLOCK_FORCE_SAVE_MS) return;
+      }
       void this.save(getGameTick, getGameState).then((result) => {
         if (result.success) onAfterSave?.(currentGameTick);
       });
@@ -474,8 +674,15 @@ export class CloudSyncService {
           // response won't fire before unload so we don't know if it
           // succeeded, but the next mount's bootstrap will reconcile
           // via STATE_VERSION_CONFLICT or a normal load.
-          this.lastAutoSaveAt = Date.now();
+          // T2 (audit S3): the beacon is a sync point too — stamp the
+          // sync marker alongside the auto-save markers and notify so
+          // subscribers see it.
+          const flushedAt = Date.now();
+          this.lastSyncAt = flushedAt;
+          this.lastAutoSaveAt = flushedAt;
+          this.autoSaveWindowStartAt = flushedAt;
           this.lastSavedGameTick = currentGameTick;
+          this.notify();
           return;
         }
         // sendBeacon returned false (payload too large or quota). Fall

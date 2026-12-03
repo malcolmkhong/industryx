@@ -6,7 +6,8 @@
  * and renders one of three states with semantic colors.
  *
  * Phase 1.2 (no hardcoded hex), 1.4 (motion-safe via CSS), and 1.5
- * (on-scale `text-[10px]`) invariants are baked in.
+ * (on-scale text) invariants are baked in. The header UI fix plan (P3)
+ * aligned it with the other header chips: `h-6 text-xs px-2`.
  *
  * Phase 4 brought this in. Phase 5 extracted it to its own file so
  * the main `DesktopHeader.tsx` reads as a composition of named parts.
@@ -62,7 +63,7 @@ export function FactoryStatusBadge({ state }: FactoryStatusBadgeProps) {
       role="status"
       aria-label={`Factory status: ${label}`}
       variant="outline"
-      className={`text-[10px] px-2 py-0 cursor-default ${STATE_BORDER[state]} ${STATE_TEXT[state]} ${STATE_BG[state]}`}
+      className={`h-6 text-xs px-2 py-0 cursor-default ${STATE_BORDER[state]} ${STATE_TEXT[state]} ${STATE_BG[state]}`}
     >
       {label}
     </Badge>

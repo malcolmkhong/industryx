@@ -21,23 +21,32 @@ export type CloudSaveState = "idle" | "saving" | "success" | "error";
 
 export interface CloudSaveIconProps {
   state: CloudSaveState;
+  /** Size classes (default `w-3.5 h-3.5`; mobile uses `w-4 h-4`). */
+  sizeClassName?: string;
 }
 
-export function CloudSaveIcon({ state }: CloudSaveIconProps) {
+export function CloudSaveIcon({
+  state,
+  sizeClassName = "w-3.5 h-3.5",
+}: CloudSaveIconProps) {
   switch (state) {
     case "saving":
       return (
         <Loader2
-          className="w-3.5 h-3.5 text-brand motion-safe:animate-spin"
+          className={`${sizeClassName} text-brand motion-safe:animate-spin`}
           aria-hidden="true"
         />
       );
     case "success":
-      return <Cloud className="w-3.5 h-3.5 text-success" aria-hidden="true" />;
+      return (
+        <Cloud className={`${sizeClassName} text-success`} aria-hidden="true" />
+      );
     case "error":
-      return <CloudOff className="w-3.5 h-3.5 text-danger" aria-hidden="true" />;
+      return (
+        <CloudOff className={`${sizeClassName} text-danger`} aria-hidden="true" />
+      );
     case "idle":
     default:
-      return <Cloud className="w-3.5 h-3.5" aria-hidden="true" />;
+      return <Cloud className={sizeClassName} aria-hidden="true" />;
   }
 }

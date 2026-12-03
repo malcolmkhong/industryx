@@ -10,19 +10,21 @@ import { useDragPrevention } from "@/lib/hooks/page/useDragPrevention";
 import { useContextMenuPrevention } from "@/lib/hooks/page/useContextMenuPrevention";
 import { useKeyboardShortcuts } from "@/lib/hooks/page/useKeyboardShortcuts";
 import { useLiveServerTick } from "@/lib/hooks/page/useLiveServerTick";
+import { useDroneAutoCollect } from "@/lib/hooks/page/useDroneAutoCollect";
 
 import { useAutoSaveIndicator } from "@/lib/hooks/page/useAutoSaveIndicator";
 import { useHeaderHeightObserver } from "@/lib/hooks/page/useHeaderHeightObserver";
 import { useHydrationGuard } from "@/lib/hooks/page/useHydrationGuard";
 import { useReducedMotion } from "@/lib/hooks/page/useReducedMotion";
+import { LG_BREAKPOINT_QUERY, useMediaQuery } from "@/lib/hooks/page/useMediaQuery";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useGameConfig } from "@/components/providers/GameConfigProvider";
 import { useCloudSync } from "@/lib/hooks/useCloudSync";
 import { useLoginPrompt } from "@/lib/hooks/useLoginPrompt";
-import { useMergeFlow } from "@/lib/hooks/useMergeFlow";
 import { useServerMarket } from "@/lib/hooks/useServerMarket";
+import { useGameStore } from "@/lib/game/state/store";
 
-import { TooltipProvider } from "@/components/ui/tooltip";
+import dynamic from "next/dynamic";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { GameLoadingSkeleton } from "@/components/game/GameLoadingSkeleton";
 
@@ -32,15 +34,54 @@ import { GameSidebar } from "@/components/game/GameSidebar";
 import { BottomNavigationBar } from "@/components/game/BottomNavigationBar";
 import { FloatingActionButton } from "@/components/game/FloatingActionButton";
 import FloatingNumbers from "@/components/game/FloatingNumbers";
-import KeyboardShortcutsHelp from "@/components/game/KeyboardShortcutsHelp";
-import AmbientParticles from "@/components/game/AmbientParticles";
 import GameToast from "@/components/game/GameToast";
 import { CloudSyncBlockBanner } from "@/components/game/CloudSyncBlockBanner";
-import { LoginFloatingPanel } from "@/components/game/LoginFloatingPanel";
-import { AccountSettingsModal } from "@/components/game/AccountSettingsModal";
-import { OfflineEarningsDialog } from "@/components/game/OfflineEarningsDialog";
+
+// Overlays that are closed (or purely decorative) on first paint are
+// code-split out of the shell chunk. GameShell only renders its chrome
+// after the hydration guard, so `ssr: false` changes nothing visible.
+const KeyboardShortcutsHelp = dynamic(
+  () => import("@/components/game/KeyboardShortcutsHelp"),
+  { ssr: false },
+);
+const AmbientParticles = dynamic(
+  () => import("@/components/game/AmbientParticles"),
+  { ssr: false },
+);
+const LoginFloatingPanel = dynamic(
+  () =>
+    import("@/components/game/LoginFloatingPanel").then(
+      (m) => m.LoginFloatingPanel,
+    ),
+  { ssr: false },
+);
+const AccountSettingsModal = dynamic(
+  () =>
+    import("@/components/game/AccountSettingsModal").then(
+      (m) => m.AccountSettingsModal,
+    ),
+  { ssr: false },
+);
+const OfflineEarningsDialog = dynamic(
+  () =>
+    import("@/components/game/OfflineEarningsDialog").then(
+      (m) => m.OfflineEarningsDialog,
+    ),
+  { ssr: false },
+);
+const DailyRewardDialog = dynamic(
+  () =>
+    import("@/components/game/dailyRewards/DailyRewardDialog").then(
+      (m) => m.DailyRewardDialog,
+    ),
+  { ssr: false },
+);
 
 import { useOrchestratorStatus } from "@/lib/auth/orchestrator/useOrchestratorStatus";
+import {
+  requestBootstrapRetry,
+  requestConflictResolution,
+} from "@/lib/auth/orchestrator/bootstrapRetryEvent";
 import { BootstrapLoadingScreen } from "@/components/game/auth/BootstrapLoadingScreen";
 import { BootstrapErrorScreen } from "@/components/game/auth/BootstrapErrorScreen";
 import { BootstrapConflictScreen } from "@/components/game/auth/BootstrapConflictScreen";
@@ -69,6 +110,7 @@ interface GameShellProps {
 //       recovery_required                            -> StateRecoveryScreen
 //       ready (after mount, no activeBlockedState)    -> full GameShell chrome
 //       ready (with configBlockedState)              -> CloudSyncBlockBanner only
+//       ready but store not hydrated                 -> GameLoadingSkeleton
 //       any other status (idle, before mount)        -> GameLoadingSkeleton
 export function GameShell({ children }: GameShellProps) {
   // Phase 7: server owns game time. Client only renders. UI animation is
@@ -83,11 +125,18 @@ export function GameShell({ children }: GameShellProps) {
   // re-render when status/identity actually change.
   const { state: orchestratorState } = useOrchestratorStatus();
   const orchestrator = orchestratorState;
+  // Second gate: status "ready" alone is not enough — the canonical server
+  // state must have been applied to the store (applyServerState sets it).
+  const gameHydrated = useGameStore((s) => s.hydrated);
 
   // Effects → custom hooks
   useReducedMotion();
   const mounted = useHydrationGuard();
   const headerHeight = useHeaderHeightObserver(headerRef, mounted);
+  // Mount only the header for the current breakpoint. Both headers carry
+  // ~16 store subscriptions each; CSS-hiding one still paid for them.
+  // Chrome renders only after the hydration guard, so no SSR mismatch.
+  const isDesktop = useMediaQuery(LG_BREAKPOINT_QUERY);
   const {
     offlineData,
     setOfflineData,
@@ -95,11 +144,13 @@ export function GameShell({ children }: GameShellProps) {
     setOfflineDialogOpen,
   } = useOfflineProgressCheck();
   useSessionHeartbeat();
-  useDailyLoginCheck();
+  const { dailyRewardDialogOpen, setDailyRewardDialogOpen } =
+    useDailyLoginCheck();
   useDragPrevention();
   useContextMenuPrevention();
   useKeyboardShortcuts();
   useLiveServerTick();
+  useDroneAutoCollect();
 
   useServerMarket();
   useAutoSaveIndicator();
@@ -184,33 +235,29 @@ export function GameShell({ children }: GameShellProps) {
             : ("DEVICE_BOUND_TO_OTHER_USER" as const),
         survivingUserId: r && r.status === "conflict" ? r.survivingUserId : null,
         archivedGuestId: r && r.status === "conflict" ? r.archivedGuestId : null,
+        authProgress:
+          r && r.status === "conflict" ? (r.authProgress ?? null) : null,
+        guestProgress:
+          r && r.status === "conflict" ? (r.guestProgress ?? null) : null,
       };
     }
     if (status === "recovery_required") {
       return { kind: "recovery" as const };
     }
+    // Fail closed: idle (bootstrap not started yet) and any status other
+    // than ready must never mount the chrome against the stub store.
+    if (status !== "ready") {
+      return { kind: "skeleton" as const };
+    }
     return null;
   }, [orchestrator.status, orchestrator.result]);
 
-  // Retry handler used by BootstrapErrorScreen. Calls the orchestrator's
-  // public retry() which is only meaningful from temporary_error. No-op
-  // safe (the orchestrator guards internally).
+  // Retry handler used by BootstrapErrorScreen. GameShell does not hold the
+  // orchestrator instance, so it dispatches the bootstrap-retry event that
+  // AuthProvider (the orchestrator owner) listens for and forwards to
+  // orchestrator.retry() — a no-op outside temporary_error.
   const handleBootstrapRetry = useCallback(() => {
-    // The orchestrator instance lives in React context (AuthOrchestratorProvider).
-    // Reach for it via a lazy lookup — we don't pull it into local state
-    // because that would trigger re-renders that we don't need.
-    import("@/lib/auth/orchestrator/registry").then(({ getOrchestratorStateSnapshot }) => {
-      void getOrchestratorStateSnapshot; // touch to ensure module load
-    });
-    // The orchestrator singleton is held by AuthOrchestratorProvider; pull
-    // it via the orchestrator-attached context. We use the snapshot helper
-    // here only to trigger retry — but retry() needs the actual instance.
-    // The cleanest path: useAuth() already returns it via AuthProvider's
-    // mirror... but AuthProvider doesn't expose the instance. The
-    // orchestrator exposes retry() publicly, so we call through the
-    // singleton via the registry. To avoid an import cycle, the simplest
-    // approach is to dispatch a custom event that AuthProvider listens for.
-    window.dispatchEvent(new CustomEvent("industryx:bootstrap-retry"));
+    requestBootstrapRetry();
   }, []);
 
   // Phase 5.5: best-effort save on tab close / window unload.
@@ -235,20 +282,12 @@ export function GameShell({ children }: GameShellProps) {
     };
   }, [flushSaveOnUnload]);
 
-  // Login prompt + merge flow
+  // Login prompt (guest → account merge happens in /api/auth/bootstrap)
   const {
     isOpen: loginPromptOpen,
     reason: loginPromptReason,
     closePrompt,
   } = useLoginPrompt();
-
-  const {
-    state: mergeState,
-    confirmMerge,
-    cancelMerge,
-    closeMerge,
-    retryMerge,
-  } = useMergeFlow();
 
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
   const { signOut } = useAuth();
@@ -279,6 +318,9 @@ export function GameShell({ children }: GameShellProps) {
   // every non-ready status BEFORE the chrome so the user never sees an
   // empty / half-hydrated dashboard.
   if (authScreen) {
+    if (authScreen.kind === "skeleton") {
+      return <GameLoadingSkeleton headerHeight={headerHeight} />;
+    }
     if (authScreen.kind === "loading") {
       return <BootstrapLoadingScreen stage={authScreen.stage} />;
     }
@@ -298,12 +340,31 @@ export function GameShell({ children }: GameShellProps) {
       // account" — the user can also choose to sign out via the account
       // modal. Both call applyServerState via retry() (orchestrator will
       // re-bootstrap from a fresh state).
+      // ACCOUNT_PROGRESS_CONFLICT: two explicit choices, the losing side is
+      // archived server-side (keep account → guest save stays under the
+      // guest id; use guest progress → account's old save goes to
+      // guest_state_archive). DEVICE_BOUND_TO_OTHER_USER has no server-side
+      // fix: its primary action ("Switch account") signs out. RETRY is
+      // ignored from `conflict`, so the old onResolve={retry} did nothing.
+      const isProgressConflict =
+        authScreen.reason === "ACCOUNT_PROGRESS_CONFLICT";
       return (
         <BootstrapConflictScreen
           reason={authScreen.reason}
           survivingUserId={authScreen.survivingUserId}
           archivedGuestId={authScreen.archivedGuestId}
-          onResolve={handleBootstrapRetry}
+          authProgress={authScreen.authProgress}
+          guestProgress={authScreen.guestProgress}
+          onResolve={
+            isProgressConflict
+              ? () => requestConflictResolution("keep_auth")
+              : () => void signOut()
+          }
+          onKeepGuestProgress={
+            isProgressConflict
+              ? () => requestConflictResolution("keep_guest")
+              : undefined
+          }
           onSignOutAndStartOver={signOut}
         />
       );
@@ -323,9 +384,17 @@ export function GameShell({ children }: GameShellProps) {
     }
   }
 
+  // Ready but the store still holds the stub (hydrated=false): the server
+  // state has not been applied yet. Rendering the chrome now would show
+  // stub zeros (e.g. $0 money) as if they were real progress.
+  if (!gameHydrated) {
+    return <GameLoadingSkeleton headerHeight={headerHeight} />;
+  }
+
+  // TooltipProvider is supplied once by the root layout.
   return (
     <ErrorBoundary>
-      <TooltipProvider>
+      <>
         {activeBlockedState?.isBlocked && (
           <CloudSyncBlockBanner
             blockedState={activeBlockedState}
@@ -346,14 +415,17 @@ export function GameShell({ children }: GameShellProps) {
             }}
             aria-label="Game header"
           >
-            <DesktopHeader
-              onTabChange={handleTabChangeForHeader}
-              onManageAccount={() => setAccountSettingsOpen(true)}
-            />
-            <MobileHeader
-              onTabChange={handleTabChangeForHeader}
-              onManageAccount={() => setAccountSettingsOpen(true)}
-            />
+            {isDesktop ? (
+              <DesktopHeader
+                onTabChange={handleTabChangeForHeader}
+                onManageAccount={() => setAccountSettingsOpen(true)}
+              />
+            ) : (
+              <MobileHeader
+                onTabChange={handleTabChangeForHeader}
+                onManageAccount={() => setAccountSettingsOpen(true)}
+              />
+            )}
           </header>
 
           <div className="shrink-0" style={{ height: headerHeight }} />
@@ -375,19 +447,9 @@ export function GameShell({ children }: GameShellProps) {
 
         <GameToast />
         <LoginFloatingPanel
-          open={loginPromptOpen || mergeState.isOpen}
-          reason={mergeState.isOpen ? mergeState.reason : loginPromptReason}
+          open={loginPromptOpen}
+          reason={loginPromptReason}
           onClose={closePrompt}
-          mergePreview={mergeState.preview}
-          mergeOperationId={mergeState.operationId}
-          isMergeConfirming={mergeState.isConfirming}
-          mergeResult={mergeState.result}
-          mergeReceiptId={mergeState.receiptId}
-          mergeError={mergeState.error}
-          onMergeConfirm={confirmMerge}
-          onMergeCancel={cancelMerge}
-          onMergeClose={closeMerge}
-          onMergeRetry={retryMerge}
         />
         <AccountSettingsModal
           open={accountSettingsOpen}
@@ -400,7 +462,15 @@ export function GameShell({ children }: GameShellProps) {
           offlineData={offlineData}
           onCollect={handleCollectOfflineEarnings}
         />
-      </TooltipProvider>
+        {/* Mounted only while open so the panel chunk loads on demand and
+            never sits on top of the offline-earnings dialog. */}
+        {dailyRewardDialogOpen && !offlineDialogOpen && (
+          <DailyRewardDialog
+            open={dailyRewardDialogOpen}
+            onOpenChange={setDailyRewardDialogOpen}
+          />
+        )}
+      </>
     </ErrorBoundary>
   );
 }

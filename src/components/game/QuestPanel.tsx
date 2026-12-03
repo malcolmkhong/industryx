@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Sparkles,
   ScrollText,
+  X,
 } from "lucide-react";
 import { GameCard } from "@/components/game/shared/GameCard";
 import {
@@ -904,10 +905,11 @@ export function QuestPanel() {
           </div>
           {filterType !== "all" && (
             <button
+              type="button"
               onClick={() => setFilterType("all")}
-              className="text-[9px] text-brand hover:text-brand ml-auto"
+              className="text-[9px] text-brand hover:text-brand ml-auto inline-flex items-center gap-0.5"
             >
-              Clear filter ✕
+              Clear filter <X className="w-2.5 h-2.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -987,10 +989,12 @@ export function QuestPanel() {
                   </span>
                 </div>
                 <button
+                  type="button"
                   onClick={() => store.setTrackedQuest(null)}
-                  className="text-muted-label hover:text-subtle text-[10px] p-1 rounded hover:bg-muted-label/50 transition-colors"
+                  aria-label="Stop tracking quest"
+                  className="text-muted-label hover:text-subtle min-w-6 min-h-6 p-1 inline-flex items-center justify-center rounded hover:bg-muted-label/50 transition-colors"
                 >
-                  ✕
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               </div>
               <div className="flex items-center gap-2 mb-2">

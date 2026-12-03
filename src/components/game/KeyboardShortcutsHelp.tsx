@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Keyboard, X } from 'lucide-react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
 
 const SHORTCUTS = [
   { keys: ['1', '2', '3', '4', '5', '6', '7', '8', '9'], description: 'Switch tabs' },
@@ -33,62 +34,57 @@ export default function KeyboardShortcutsHelp() {
         toggle();
       }
 
-      // Close on Escape if open
-      if (e.key === 'Escape' && isOpen) {
-        setIsOpen(false);
-      }
+      // Escape-to-close is handled by Radix Dialog (focus is trapped
+      // inside the modal while it is open).
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, toggle]);
+  }, [toggle]);
 
   return (
-    <>
+    <DialogPrimitive.Root open={isOpen} onOpenChange={setIsOpen}>
       <AnimatePresence>
         {isOpen && (
-          <>
+          // forceMount hands mount/unmount to AnimatePresence so the exit
+          // animation still plays; Radix still provides focus trap,
+          // Escape, outside-click and focus return.
+          <DialogPrimitive.Portal forceMount>
             {/* Backdrop */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              className="fixed inset-0 z-100 bg-black/60 backdrop-blur-sm"
-              onClick={() => setIsOpen(false)}
-              onKeyDown={(e) => { if (e.key === 'Escape') setIsOpen(false); }}
-              role="button"
-              tabIndex={0}
-              aria-label="Close keyboard shortcuts"
-            />
+            <DialogPrimitive.Overlay asChild forceMount>
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                className="fixed inset-0 z-100 bg-black/60 backdrop-blur-sm"
+              />
+            </DialogPrimitive.Overlay>
 
             {/* Modal */}
-            <div
-              className="fixed inset-0 z-101 flex items-center justify-center p-4 pointer-events-none"
-              role="dialog"
-              aria-modal="true"
-              aria-label="Keyboard shortcuts"
-            >
+            <div className="fixed inset-0 z-101 flex items-center justify-center p-4 pointer-events-none">
+              <DialogPrimitive.Content asChild forceMount aria-describedby={undefined}>
               <motion.div
                 initial={{ opacity: 0, scale: 0.95, y: 10 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 10 }}
                 transition={{ duration: 0.2 }}
-                className="pointer-events-auto w-full max-w-md bg-card border border-brand/40 rounded-xl shadow-2xl shadow-brand/20 overflow-hidden"
+                className="pointer-events-auto w-full max-w-md bg-card border border-brand/40 rounded-xl shadow-2xl shadow-brand/20 overflow-hidden focus:outline-none"
               >
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 py-3 border-b border-brand/30 bg-linear-to-r from-brand/20 to-transparent">
                   <div className="flex items-center gap-2">
-                    <Keyboard className="w-4 h-4 text-brand" />
-                    <h2 className="text-sm font-bold text-brand tracking-wide">Keyboard Shortcuts</h2>
+                    <Keyboard className="w-4 h-4 text-brand" aria-hidden="true" />
+                    <DialogPrimitive.Title asChild>
+                      <h2 className="text-sm font-bold text-brand tracking-wide">Keyboard Shortcuts</h2>
+                    </DialogPrimitive.Title>
                   </div>
-                  <button
-                    onClick={() => setIsOpen(false)}
+                  <DialogPrimitive.Close
                     aria-label="Close keyboard shortcuts help"
                     className="text-muted-label hover:text-subtle transition-colors p-1 rounded-md hover:bg-muted-label/50"
                   >
-                    <X className="w-4 h-4" />
-                  </button>
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </DialogPrimitive.Close>
                 </div>
 
                 {/* Shortcuts list */}
@@ -125,10 +121,11 @@ export default function KeyboardShortcutsHelp() {
                   </p>
                 </div>
               </motion.div>
+              </DialogPrimitive.Content>
             </div>
-          </>
+          </DialogPrimitive.Portal>
         )}
       </AnimatePresence>
-    </>
+    </DialogPrimitive.Root>
   );
 }

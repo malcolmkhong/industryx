@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { Button } from "@/components/ui/button";
+import { ModalShell, ModalTitle } from "@/components/ui/modal-shell";
 import {
   Cloud,
   Trophy,
@@ -15,7 +16,6 @@ import {
   AlertTriangle,
   AlertCircle,
   TrendingUp,
-  Check,
 } from "lucide-react";
 
 // ─── Types ──────────────────────────────────────────────────────────────
@@ -30,34 +30,11 @@ export type LoginPromptReason =
   | "progress_milestone" // After 5000 ticks — significant progress at risk
   | "prestige_available" // Prestige became available — secure your data
   | "playtime_reminder" // After 1 hour — one-time gentle nudge
-  | "manual" // User clicked Sign In / Bind Account button
-  | "merge_conflict" // Phase 1.5: guest linked to auth with progress on both sides
-  | "merge_confirm" // Phase 2: confirm auth-wins merge (single confirmation)
-  | "merge_success" // Phase 1.5: merge completed, show receipt
-  | "merge_failure"; // Phase 1.5: merge failed, show retry
+  | "manual"; // User clicked Sign In / Bind Account button
 
-export type PromptMode = "hard_gate" | "soft_prompt" | "merge";
-
-export interface MergePreview {
-  guest: {
-    user_id: string;
-    display_name: string;
-    money: number;
-    total_money_earned: number;
-    game_tick: number;
-    buildings_count: number;
-    is_guest: boolean;
-  };
-  google: {
-    user_id: string;
-    display_name: string;
-    money: number;
-    total_money_earned: number;
-    game_tick: number;
-    buildings_count: number;
-    is_guest: boolean;
-  };
-}
+// Guest → account progress merge is handled at sign-in by
+// /api/auth/bootstrap (and its conflict screen), not by this panel.
+export type PromptMode = "hard_gate" | "soft_prompt";
 
 interface LoginFloatingPanelProps {
   /** Whether the panel is visible */
@@ -68,26 +45,6 @@ interface LoginFloatingPanelProps {
   onClose: () => void;
   /** Callback after successful sign-in initiation */
   onSignInStart?: () => void;
-  /** Phase 1.5.3: Merge preview data (for merge_conflict reason) */
-  mergePreview?: MergePreview | null;
-  /** Phase 1.5.3: Merge operation id */
-  mergeOperationId?: string | null;
-  /** Phase 1.5.3: Is merge currently executing */
-  isMergeConfirming?: boolean;
-  /** Phase 1.5.3: Merge result state */
-  mergeResult?: "idle" | "success" | "failure";
-  /** Phase 1.5.3: Merge receipt id (on success) */
-  mergeReceiptId?: string | null;
-  /** Phase 1.5.3: Merge error message (on failure) */
-  mergeError?: string | null;
-  /** Phase 2: Confirm merge — auth always wins, no preference */
-  onMergeConfirm?: () => void;
-  /** Phase 1.5.3: Cancel merge */
-  onMergeCancel?: () => void;
-  /** Phase 1.5.3: Close merge result dialog */
-  onMergeClose?: () => void;
-  /** Phase 1.5.3: Retry merge after failure */
-  onMergeRetry?: () => void;
 }
 
 // ─── Reason Config ──────────────────────────────────────────────────────
@@ -242,61 +199,9 @@ const REASON_CONFIGS: Record<LoginPromptReason, ReasonConfig> = {
     urgencyText: "Bind Account to access the stock market",
     dismissible: true,
   },
-  merge_conflict: {
-    mode: "merge",
-    title: "Account Conflict Detected",
-    description:
-      "This guest profile has saved progress. Your auth account will be the surviving identity — guest progress (buildings, resources, research, audit history) will be merged in.",
-    icon: <ArrowRightLeft className="w-5 h-5 text-warning" />,
-    benefits: [],
-    dismissible: false,
-  },
-  merge_confirm: {
-    mode: "merge",
-    title: "Confirm Profile Merge",
-    description:
-      "Your Google/GitHub account will become the active identity. Guest progress will be transferred in (auth always wins).",
-    icon: <Cloud className="w-5 h-5 text-brand" />,
-    benefits: [],
-    dismissible: true,
-  },
-  merge_success: {
-    mode: "merge",
-    title: "Profile Resolution Complete",
-    description:
-      "Your accounts have been merged successfully. Guest progress is now under your auth account.",
-    icon: <Check className="w-5 h-5 text-success" />,
-    benefits: [],
-    dismissible: false,
-  },
-  merge_failure: {
-    mode: "merge",
-    title: "Conflict Resolution Failed",
-    description: "Nothing was changed. Please retry.",
-    icon: <AlertTriangle className="w-5 h-5 text-danger" />,
-    benefits: [],
-    dismissible: true,
-  },
 };
 
 // ─── Component ──────────────────────────────────────────────────────────
-
-export function StatRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex justify-between text-[11px] py-0.5">
-      <span className="text-muted-label">{label}</span>
-      <span className="text-subtle font-mono">{value}</span>
-    </div>
-  );
-}
-
-function formatNum(n: number): string {
-  if (n >= 1e12) return `${(n / 1e12).toFixed(2)}T`;
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
-  return n.toFixed(0);
-}
 
 function getSignInErrorMessage(err: unknown): string {
   if (!(err instanceof Error)) {
@@ -342,16 +247,6 @@ export function LoginFloatingPanel({
   reason,
   onClose,
   onSignInStart,
-  mergePreview,
-  mergeOperationId,
-  isMergeConfirming,
-  mergeResult,
-  mergeReceiptId,
-  mergeError,
-  onMergeConfirm,
-  onMergeCancel,
-  onMergeClose,
-  onMergeRetry,
 }: LoginFloatingPanelProps) {
   const {
     signInWithGoogle,
@@ -435,41 +330,22 @@ export function LoginFloatingPanel({
     if (!isHardGate) onClose();
   }, [isHardGate, onClose]);
 
-  const handleBackdropKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (isHardGate) return;
-      if (e.key === "Escape" || e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onClose();
-      }
-    },
-    [isHardGate, onClose],
-  );
-
   if (!open) return null;
 
   return (
-    <>
-      <div
-        className={`fixed inset-0 z-100 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ${
-          animateIn ? "opacity-100" : "opacity-0"
-        }`}
-        onClick={handleBackdropClick}
-        onKeyDown={handleBackdropKeyDown}
-        role="button"
-        tabIndex={isHardGate ? -1 : 0}
-        aria-disabled={isHardGate}
-        aria-label="Close dialog"
-      />
-
-      {/* Panel */}
-      <div
-        className={`fixed z-101 top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[90vw] max-w-md transition-all duration-300 ${
-          animateIn
-            ? "opacity-100 scale-100 translate-y-0"
-            : "opacity-0 scale-95 -translate-y-4"
-        }`}
-      >
+    // Same Radix modal frame as the other game dialogs: the overlay is the
+    // full-screen flex container, so the panel is always centered, and it
+    // adds focus trap + Escape. Hard gates ignore close requests.
+    <ModalShell
+      open={open}
+      onClose={handleBackdropClick}
+      overlayClassName={`fixed inset-0 z-100 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ${
+        animateIn ? "opacity-100" : "opacity-0"
+      }`}
+      contentClassName={`w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto focus:outline-none transition-all duration-300 ${
+        animateIn ? "opacity-100 scale-100" : "opacity-0 scale-95"
+      }`}
+    >
         <div className="relative bg-[#0d1220] border border-brand/40 rounded-2xl shadow-2xl shadow-brand/20 overflow-hidden">
           {/* Top accent gradient */}
           <div className="h-1 bg-linear-to-r from-brand via-success/70 to-success" />
@@ -494,9 +370,11 @@ export function LoginFloatingPanel({
                 {config.icon}
               </div>
               <div>
-                <h2 className="text-lg font-bold text-subtle pr-8">
-                  {config.title}
-                </h2>
+                <ModalTitle asChild>
+                  <h2 className="text-lg font-bold text-subtle pr-8">
+                    {config.title}
+                  </h2>
+                </ModalTitle>
                 <p className="text-sm text-subtle mt-1 leading-relaxed">
                   {config.description}
                 </p>
@@ -514,137 +392,6 @@ export function LoginFloatingPanel({
               >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 {config.urgencyText}
-              </div>
-            )}
-
-            {/* Phase 2: Merge conflict dialog — single confirm. Auth always wins. */}
-            {reason === "merge_conflict" && mergePreview && (
-              <div className="mb-4">
-                <div className="grid grid-cols-2 gap-2 mb-4">
-                  <div className="p-3 rounded-lg bg-warning/20 border border-warning/80/30">
-                    <div className="text-[10px] uppercase tracking-wider text-warning font-bold mb-2">
-                      Guest Profile
-                    </div>
-                    <StatRow
-                      label="UUID"
-                      value={mergePreview.guest.user_id.slice(0, 8) + "..."}
-                    />
-                    <StatRow
-                      label="Total Money"
-                      value={`$${formatNum(mergePreview.guest.total_money_earned)}`}
-                    />
-                    <StatRow
-                      label="Total Ticks"
-                      value={formatNum(mergePreview.guest.game_tick)}
-                    />
-                    <StatRow
-                      label="Buildings"
-                      value={formatNum(mergePreview.guest.buildings_count)}
-                    />
-                  </div>
-                  <div className="p-3 rounded-lg bg-brand/20 border border-brand/30">
-                    <div className="text-[10px] uppercase tracking-wider text-brand font-bold mb-2">
-                      Auth Profile
-                    </div>
-                    <StatRow
-                      label="UUID"
-                      value={mergePreview.google.user_id.slice(0, 8) + "..."}
-                    />
-                    <StatRow
-                      label="Total Money"
-                      value={`$${formatNum(mergePreview.google.total_money_earned)}`}
-                    />
-                    <StatRow
-                      label="Total Ticks"
-                      value={formatNum(mergePreview.google.game_tick)}
-                    />
-                    <StatRow
-                      label="Buildings"
-                      value={formatNum(mergePreview.google.buildings_count)}
-                    />
-                  </div>
-                </div>
-                <p className="text-[11px] text-muted-label text-center mb-3">
-                  Auth account will win. Guest progress (buildings, resources,
-                  history) will be merged in.
-                </p>
-                {mergeOperationId && (
-                  <p className="text-[10px] text-muted-label font-mono text-center mb-3">
-                    Operation: {mergeOperationId.slice(0, 13)}
-                  </p>
-                )}
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => onMergeConfirm?.()}
-                    disabled={isMergeConfirming}
-                    className="w-full h-11 text-sm font-semibold bg-brand/20 hover:bg-brand/30 text-brand border border-brand/30 rounded-lg disabled:opacity-50"
-                  >
-                    Merge Guest Progress Into Auth Account
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onMergeCancel}
-                    disabled={isMergeConfirming}
-                    className="w-full h-9 text-xs text-muted-label hover:text-subtle transition-colors"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Phase 1.5.3: Merge success screen */}
-            {reason === "merge_success" && mergeResult === "success" && (
-              <div className="mb-4 p-4 rounded-lg bg-success/20 border border-success/30 text-center">
-                <p className="text-sm text-success font-medium mb-2">
-                  Profile Resolution Complete
-                </p>
-                {mergeReceiptId && (
-                  <p className="text-[10px] text-muted-label font-mono">
-                    Receipt: {mergeReceiptId.slice(0, 13)}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  onClick={onMergeClose}
-                  className="w-full h-10 text-sm font-semibold bg-linear-to-r from-brand/70 to-success/80 hover:from-brand hover:to-success/70 text-white rounded-lg mt-3"
-                >
-                  Continue
-                </button>
-              </div>
-            )}
-
-            {/* Phase 1.5.3: Merge failure screen */}
-            {reason === "merge_failure" && mergeResult === "failure" && (
-              <div className="mb-4 p-4 rounded-lg bg-danger/20 border border-danger/30 text-center">
-                <p className="text-sm text-danger font-medium mb-2">
-                  Conflict Resolution Failed
-                </p>
-                <p className="text-[10px] text-muted-label mb-3">
-                  Nothing was changed. Please retry.
-                </p>
-                {mergeError && (
-                  <p className="text-[10px] text-danger font-mono mb-3">
-                    {mergeError}
-                  </p>
-                )}
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    onClick={onMergeRetry}
-                    className="w-full h-10 text-sm font-semibold bg-linear-to-r from-brand/70 to-success/80 hover:from-brand hover:to-success/70 text-white rounded-lg"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onMergeCancel}
-                    className="w-full h-9 text-xs text-muted-label hover:text-subtle transition-colors"
-                  >
-                    Cancel
-                  </button>
-                </div>
               </div>
             )}
 
@@ -813,7 +560,6 @@ export function LoginFloatingPanel({
             )}
           </div>
         </div>
-      </div>
-    </>
+    </ModalShell>
   );
 }

@@ -78,7 +78,15 @@ function ContractCard({ contract, store, fulfillingId, onFulfill }: { contract: 
               contract.difficulty >= 3 ? 'border-domain text-domain' :
               'border-muted-label text-subtle'
             }`}>
-              {'★'.repeat(contract.difficulty)}
+              <span
+                className="inline-flex items-center"
+                role="img"
+                aria-label={`Difficulty ${contract.difficulty} of 5`}
+              >
+                {Array.from({ length: contract.difficulty }, (_, i) => (
+                  <Star key={i} className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                ))}
+              </span>
             </Badge>
             <Badge variant="outline" className="text-[9px] border-muted-label text-muted-label hidden sm:inline-flex">
               {contract.type}

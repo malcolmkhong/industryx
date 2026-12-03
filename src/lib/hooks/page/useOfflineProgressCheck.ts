@@ -1,29 +1,112 @@
 import { useEffect, useRef, useState } from "react";
 import { useGameStore, applyServerState } from "@/lib/game/state/store";
+import { readResponseStateVersion } from "@/lib/game/state/serverStateOrdering";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { useCloudSync } from "@/lib/hooks/useCloudSync";
 import type { ProductionSnapshot } from "@/lib/game/production/productionCalculator";
 
 export interface OfflineProgressData {
   resources: Record<string, number>;
+  /** Cash credited to the wallet while away. */
   money: number;
+  /** Payouts accrued to pendingPayout (awaiting collection) while away. */
+  pendingPayout?: number;
   ticksElapsed: number;
 }
 
-// On mount (after auth + cloud hydration), checks whether the player
-// accumulated offline progress on the server. Server is authoritative:
-// runs the same `runServerTicks()` engine used by server elapsed-tick
-// settlement, persists the post-tick state, and returns the authoritative
-// delta. The hook opens the dialog with that delta — no client-side
-// calculation, no two-engine drift.
+/** Server-computed earnings of the offline settlement (offline-progress route). */
+interface OfflineSummary {
+  ticksApplied?: number;
+  elapsedMs?: number;
+  moneyEarned?: number;
+  pendingPayoutEarned?: number;
+  resourcesEarned?: Record<string, number>;
+  settledAt?: string;
+}
+
+interface OfflineProgressResponse {
+  newState?: { money?: number; resources?: Record<string, number> } & Record<
+    string,
+    unknown
+  >;
+  ticksApplied?: number;
+  elapsedSeconds?: number;
+  productionSnapshot?: ProductionSnapshot | null;
+  /** `null` = nothing settled (no dialog). Absent = older server build. */
+  offlineSummary?: OfflineSummary | null;
+}
+
+function positiveFinite(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** Build dialog data from the server summary; null when nothing was earned. */
+function dialogFromSummary(
+  summary: OfflineSummary,
+  fallbackSeconds: number | undefined,
+): OfflineProgressData | null {
+  const money = positiveFinite(summary.moneyEarned);
+  const pendingPayout = positiveFinite(summary.pendingPayoutEarned);
+  const resources: Record<string, number> = {};
+  for (const [key, value] of Object.entries(summary.resourcesEarned ?? {})) {
+    const earned = positiveFinite(value);
+    if (earned > 0.01) resources[key] = earned;
+  }
+  if (money <= 0 && pendingPayout <= 0 && Object.keys(resources).length === 0) {
+    return null;
+  }
+  const elapsedSeconds =
+    typeof summary.elapsedMs === "number" && Number.isFinite(summary.elapsedMs)
+      ? Math.floor(summary.elapsedMs / 1000)
+      : undefined;
+  return {
+    money,
+    ...(pendingPayout > 0 ? { pendingPayout } : {}),
+    resources,
+    ticksElapsed:
+      elapsedSeconds ?? fallbackSeconds ?? positiveFinite(summary.ticksApplied),
+  };
+}
+
+/** Legacy path (server without `offlineSummary`): diff against the store. */
+function dialogFromDiff(
+  beforeMoney: number,
+  beforeResources: Record<string, number>,
+  result: OfflineProgressResponse,
+): OfflineProgressData | null {
+  const newState = result.newState ?? {};
+  const money = Math.max(0, (Number(newState.money) || 0) - beforeMoney);
+  const resources: Record<string, number> = {};
+  const newResources = newState.resources ?? {};
+  for (const k of Object.keys(beforeResources)) {
+    const earned = (Number(newResources[k]) || 0) - (beforeResources[k] ?? 0);
+    if (earned > 0.01) resources[k] = earned;
+  }
+  if (money <= 0 && Object.keys(resources).length === 0) return null;
+  return {
+    money,
+    resources,
+    ticksElapsed: result.elapsedSeconds ?? result.ticksApplied ?? 0,
+  };
+}
+
+// Once per session per user (after auth + bootstrap hydration), asks the
+// server to settle the time the player was away. Server is authoritative:
+// it runs the same tick engine as live settlement, persists the result and
+// returns `offlineSummary` (what was earned). The dialog shows that summary
+// — not a client before/after diff, because an earlier action or live
+// tick may already have credited part of the money.
 //
 // Single flow for all signed-in profiles:
 //   - Supabase authenticated user (OAuth / Google / GitHub)
 //   - Anonymous guest (created by /api/auth/guest/quickstart on first visit)
 //
-// Idempotency: server's 60s floor and `last_tick_at` update on apply
-// guarantee a second call within the same absence window returns 0
-// ticks. `hasCheckedOffline` ref also blocks double-fires per session.
+// T2: gated on the store being hydrated by bootstrap, not on the cloud
+// sync marker (bootstrap never set it, so the check never ran).
+// T10: the request is NOT tied to effect re-runs. The server has already
+// persisted the settlement when it answers, so the result is applied
+// whenever the same user is still signed in and the hook is mounted; it is
+// only dropped on unmount or user change.
 export function useOfflineProgressCheck(): {
   offlineData: OfflineProgressData | null;
   setOfflineData: React.Dispatch<React.SetStateAction<OfflineProgressData | null>>;
@@ -33,27 +116,39 @@ export function useOfflineProgressCheck(): {
   const [offlineData, setOfflineData] = useState<OfflineProgressData | null>(null);
   const [offlineDialogOpen, setOfflineDialogOpen] = useState(false);
   const { user } = useAuth();
-  const { lastSyncAt } = useCloudSync();
-  const hasCheckedOffline = useRef(false);
+  const hydrated = useGameStore((s) => s.hydrated);
+  const userId = user?.id ?? null;
+  // User ids the check already ran for in this session (one check per user).
+  const checkedUserIdsRef = useRef<Set<string>>(new Set());
+  // Latest user id + mount state, read when the response arrives.
+  const currentUserIdRef = useRef<string | null>(userId);
+  const mountedRef = useRef(false);
 
   useEffect(() => {
-    if (hasCheckedOffline.current) return undefined;
+    currentUserIdRef.current = userId;
+  }, [userId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     // Only signed-out users skip entirely; both anon and OAuth users
     // have a Supabase session that the server route accepts.
-    if (!user) return undefined;
-    // Wait for cloud hydration before triggering so the hook sees the
-    // most recent saved state in the store (for computing the dialog
-    // delta). `lastSyncAt` is bumped on both save AND successful load
-    // (CloudSyncService.load path).
-    if (!lastSyncAt) return undefined;
+    if (!userId || !hydrated) return;
+    if (checkedUserIdsRef.current.has(userId)) return;
+    checkedUserIdsRef.current.add(userId);
+    const requestUserId = userId;
 
-    hasCheckedOffline.current = true;
-    let aborted = false;
+    const isStillRelevant = (): boolean =>
+      mountedRef.current && currentUserIdRef.current === requestUserId;
 
-    (async () => {
+    void (async () => {
       try {
-        // Snapshot pre-tick state so we can compute deltas for the dialog
-        // before applying the server response.
+        // Pre-request store snapshot, only for the legacy diff path.
         const beforeState = useGameStore.getState();
         const beforeMoney = Number(beforeState.money) || 0;
         const beforeResources: Record<string, number> = {
@@ -66,64 +161,53 @@ export function useOfflineProgressCheck(): {
           body: JSON.stringify({}),
           credentials: "same-origin",
         });
-        if (aborted || !r.ok) return;
-        const result = (await r.json()) as {
-          newState?: { money?: number; resources?: Record<string, number> };
-          ticksApplied?: number;
-          elapsedSeconds?: number;
-          productionSnapshot?: ProductionSnapshot | null;
-        };
+        if (!r.ok) return;
+        const result = (await r.json()) as OfflineProgressResponse;
+        if (!result || !isStillRelevant()) return;
 
-        // Server returns 0 ticks for sub-60s absences (the floor we added)
-        // or for new users with no prior state. Don't show a dialog.
-        if (!result || !result.newState || !(result.ticksApplied && result.ticksApplied > 0)) {
-          return;
+        // Apply the server-authoritative state (also when nothing was
+        // settled: it carries the current version). The store ignores it
+        // if a newer state already arrived (T11 ordering guard).
+        if (result.newState) {
+          try {
+            applyServerState(
+              result.newState,
+              result.productionSnapshot ?? null,
+              {
+                stateVersion:
+                  readResponseStateVersion(result) ??
+                  readResponseStateVersion(result.newState),
+              },
+            );
+          } catch (err) {
+            console.warn("[useOfflineProgressCheck] applyServerState failed:", err);
+            return;
+          }
         }
 
-        const newState = result.newState;
-        const newMoney = Number(newState.money) || 0;
-        const moneyEarned = Math.max(0, newMoney - beforeMoney);
-        const resourcesEarned: Record<string, number> = {};
-        const newResources = newState.resources ?? {};
-        for (const k of Object.keys(beforeResources)) {
-          const before = beforeResources[k] ?? 0;
-          const after = Number(newResources[k]) || 0;
-          const earned = after - before;
-          if (earned > 0.01) resourcesEarned[k] = earned;
+        let dialog: OfflineProgressData | null = null;
+        if (result.offlineSummary !== undefined) {
+          dialog = result.offlineSummary
+            ? dialogFromSummary(result.offlineSummary, result.elapsedSeconds)
+            : null;
+        } else if (
+          result.newState &&
+          typeof result.ticksApplied === "number" &&
+          result.ticksApplied > 0
+        ) {
+          dialog = dialogFromDiff(beforeMoney, beforeResources, result);
         }
-
-        // Apply server-authoritative state. Subsequent collect just closes
-        // the dialog; the state is already current.
-        try {
-          applyServerState(
-            newState as Record<string, unknown>,
-            result.productionSnapshot ?? null,
-          );
-        } catch (err) {
-          console.warn("[useOfflineProgressCheck] applyServerState failed:", err);
-          return;
-        }
-
-        const hasResourceGain = Object.values(resourcesEarned).some(
-          (v) => v > 0,
-        );
-        if (moneyEarned > 0 || hasResourceGain) {
-          setOfflineData({
-            resources: resourcesEarned,
-            money: moneyEarned,
-            ticksElapsed: result.elapsedSeconds ?? result.ticksApplied ?? 0,
-          });
+        if (dialog) {
+          setOfflineData(dialog);
           setOfflineDialogOpen(true);
         }
       } catch (err) {
         console.warn("[useOfflineProgressCheck] server offline POST failed:", err);
       }
     })();
-
-    return () => {
-      aborted = true;
-    };
-  }, [user, lastSyncAt]);
+    // No cleanup: the request must outlive effect re-runs (T10). Unmount
+    // and user change are handled by isStillRelevant().
+  }, [userId, hydrated]);
 
   return { offlineData, setOfflineData, offlineDialogOpen, setOfflineDialogOpen };
 }

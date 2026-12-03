@@ -1,26 +1,36 @@
 /**
- * ToolbarButton — Phase 2 of the UI design review.
+ * ToolbarButton — Phase 2 of the UI design review, wired by the header
+ * UI fix plan (P3: all header icon buttons h-8 w-8).
  *
  * Uniform icon-only button used in the right-control region of the header.
- * Wraps the `Button` gh component with an opinionated focus ring, hover
+ * Wraps the `Button` primitive with an opinionated focus ring, hover
  * affordance, and accessibility label. Supports an optional badge that
  * renders in the top-right corner (e.g. notification count).
  *
  * Visual contract:
- *   - h-7 w-7 ghost button with `text-subtle → text-brand` hover.
+ *   - h-8 w-8 ghost button with `text-subtle → text-brand` hover
+ *     (`size="touch"` = 44×44 for the mobile header).
  *   - Focus ring: `focus-visible:ring-2 focus-visible:ring-brand`.
- *   - Disabled state stops both click handler and the ternary disabled
- *     prop on the underlying Button.
- *   - Optional badge: count or short text, centered in the top-right.
+ *   - Optional badge: count or short text, centered in the top-right,
+ *     `text-background` on the semantic badge color.
+ *
+ * Forwards its ref and extra DOM props so it can be an `asChild` trigger
+ * (DropdownMenu / HoverCard / Popover).
  *
  * Phase 1.4 (motion-safe:) is applied to the badge ring transition.
  */
 "use client";
 
-import { type ReactNode, type MouseEvent } from "react";
+import {
+  type ComponentPropsWithRef,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
-export interface ToolbarButtonProps {
+export interface ToolbarButtonProps
+  extends Omit<ComponentPropsWithRef<"button">, "onClick" | "children"> {
   /** Lucide icon (or any ReactNode) rendered inside the button. */
   icon: ReactNode;
   /** Required for screen readers. */
@@ -35,6 +45,8 @@ export interface ToolbarButtonProps {
   badgeClassName?: string;
   /** Additional className on the button. */
   className?: string;
+  /** `default` = h-8 w-8 desktop, `touch` = 44×44 mobile target. */
+  size?: "default" | "touch";
 }
 
 export function ToolbarButton({
@@ -44,7 +56,9 @@ export function ToolbarButton({
   disabled,
   badge,
   badgeClassName,
-  className = "",
+  className,
+  size = "default",
+  ...rest
 }: ToolbarButtonProps) {
   return (
     <Button
@@ -53,13 +67,21 @@ export function ToolbarButton({
       aria-label={ariaLabel}
       onClick={onClick ?? undefined}
       disabled={disabled}
-      className={`relative h-7 w-7 p-0 text-subtle hover:text-brand focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-background ${className}`.trim()}
+      className={cn(
+        "relative p-0 text-subtle hover:text-brand hover:bg-brand/10 focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        size === "touch" ? "h-11 w-11 min-h-11 min-w-11" : "h-8 w-8",
+        className,
+      )}
+      {...rest}
     >
       {icon}
       {badge != null && (
         <span
           aria-hidden="true"
-          className={`absolute -top-0.5 -right-0.5 h-4 min-w-4 rounded-full text-xs text-white flex items-center justify-center px-1 motion-safe:transition-colors ${badgeClassName ?? "bg-brand"}`.trim()}
+          className={cn(
+            "absolute -top-0.5 -right-0.5 h-4 min-w-4 rounded-full text-[11px] leading-none font-bold text-background flex items-center justify-center px-1 motion-safe:transition-colors",
+            badgeClassName ?? "bg-brand",
+          )}
         >
           {badge}
         </span>

@@ -348,7 +348,7 @@ export function MegaProjectPanel() {
                           <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
                           <div className="text-[10px]">
                             <div className="text-warning font-medium">Construction Paused</div>
-                            <div className="text-warning/60">Resources must be held to continue. Progress resumes automatically when all materials are available.</div>
+                            <div className="text-warning/60">All materials must be available when the stage is completed. They are consumed once construction time has elapsed.</div>
                           </div>
                         </div>
                       )}
@@ -463,7 +463,7 @@ export function MegaProjectPanel() {
                         className="w-full text-xs h-8 mt-2"
                       >
                         <Check className="w-3.5 h-3.5 mr-1" />
-                        Verify Resources
+                        Update Progress / Complete Stage
                       </Button>
                     </>
                   );

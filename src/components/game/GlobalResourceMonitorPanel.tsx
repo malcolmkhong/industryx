@@ -801,7 +801,7 @@ export default function GlobalResourceMonitorPanel() {
               className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-label hover:text-subtle text-xs"
               aria-label="Clear search"
             >
-              ✕
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>

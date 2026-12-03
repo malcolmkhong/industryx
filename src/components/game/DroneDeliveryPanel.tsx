@@ -5,6 +5,14 @@ import { motion } from "framer-motion";
 import { useGameStore, formatNumber } from "@/lib/game/state/store";
 import { useShallow } from "zustand/react/shallow";
 import type { Drone, DroneMission } from "@/lib/game/shared/types/types";
+import {
+  droneBuyCost,
+  droneUpgradeCost,
+  resolveDroneFleetDisplayRules,
+  DRONE_FLEET_DISPLAY_DEFAULTS,
+  type DroneUpgradeType,
+} from "@/lib/game/config/balance/droneFleetRules";
+import { useGameConfig } from "@/components/providers/GameConfigProvider";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -57,10 +65,10 @@ function DroneStatusBadge({ status }: { status: Drone["status"] }) {
 // --- Upgrade Level Display ---
 function UpgradeBar({
   level,
-  maxLevel = 5,
+  maxLevel,
 }: {
   level: number;
-  maxLevel?: number;
+  maxLevel: number;
 }) {
   return (
     <div className="flex gap-0.5">
@@ -303,7 +311,32 @@ export default function DroneDeliveryPanel() {
   const deliveringDrones = fleet.filter((d) => d.status === "delivering");
   const missions = store.generateDroneMissions();
 
-  const buyCost = 2000 * fleet.length;
+  // Display-only: prices published by the server (balance.droneFleet).
+  // The server charges from its own loaded rules; null = unavailable.
+  const { config, loading: configLoading } = useGameConfig();
+  const fleetRules = resolveDroneFleetDisplayRules(
+    config.balance?.droneFleet,
+    configLoading,
+  );
+  const buyCost = fleetRules ? droneBuyCost(fleet.length, fleetRules) : null;
+  const fleetFull = fleetRules ? fleet.length >= fleetRules.maxFleetSize : false;
+  const maxUpgradeLevel = fleetRules?.maxUpgradeLevel ?? null;
+  // Bar length / "x/N" labels only; falls back to the bundled default.
+  const displayMaxLevel =
+    maxUpgradeLevel ?? DRONE_FLEET_DISPLAY_DEFAULTS.maxUpgradeLevel;
+  const isMaxLevel = (level: number) =>
+    maxUpgradeLevel !== null && level >= maxUpgradeLevel;
+  const upgradeCost = (type: DroneUpgradeType, level: number) =>
+    fleetRules ? droneUpgradeCost(type, level, fleetRules) : null;
+  const upgradeDisabled = (type: DroneUpgradeType, level: number) => {
+    const cost = upgradeCost(type, level);
+    return cost === null || isMaxLevel(level) || money < cost;
+  };
+  const upgradeLabel = (type: DroneUpgradeType, level: number) => {
+    if (isMaxLevel(level)) return "MAX";
+    const cost = upgradeCost(type, level);
+    return cost === null ? "N/A" : `$${formatNumber(cost)}`;
+  };
 
   return (
     <div className="space-y-4">
@@ -356,17 +389,21 @@ export default function DroneDeliveryPanel() {
                 size="sm"
                 variant="outline"
                 className="h-7 text-xs border-brand/30 text-brand hover:bg-brand/20 hover:text-brand"
-                onClick={store.buyDrone}
-                disabled={money < buyCost}
+                onClick={() => void store.buyDrone()}
+                disabled={buyCost === null || fleetFull || money < buyCost}
               >
                 <ShoppingBag className="w-3 h-3 mr-1" />
-                Buy Drone (${formatNumber(buyCost)})
+                {buyCost === null
+                  ? "Buy Drone (price unavailable)"
+                  : `Buy Drone ($${formatNumber(buyCost)})`}
               </Button>
             </TooltipTrigger>
             <TooltipContent side="left" className="bg-card border-brand/30">
               <p className="text-xs">Purchase a new drone for your fleet</p>
               <p className="text-[10px] text-subtle">
-                Cost scales with fleet size: $2,000 × {fleet.length}
+                {fleetRules
+                  ? `Cost scales with fleet size: $${formatNumber(fleetRules.purchaseCostPerOwned)} × ${fleet.length} (max ${fleetRules.maxFleetSize} drones)`
+                  : "Drone prices are unavailable right now."}
               </p>
             </TooltipContent>
           </Tooltip>
@@ -420,7 +457,7 @@ export default function DroneDeliveryPanel() {
                       className="bg-card border-brand/30"
                     >
                       <p className="text-xs">
-                        Speed Level {drone.speedLevel}/5
+                        Speed Level {drone.speedLevel}/{displayMaxLevel}
                       </p>
                       <p className="text-[10px] text-subtle">
                         Reduces delivery time by {(drone.speedLevel - 1) * 20}%
@@ -438,7 +475,7 @@ export default function DroneDeliveryPanel() {
                       className="bg-card border-brand/30"
                     >
                       <p className="text-xs">
-                        Capacity Level {drone.capacityLevel}/5
+                        Capacity Level {drone.capacityLevel}/{displayMaxLevel}
                       </p>
                       <p className="text-[10px] text-subtle">
                         Increases reward by {(drone.capacityLevel - 1) * 25}%
@@ -456,7 +493,7 @@ export default function DroneDeliveryPanel() {
                       className="bg-card border-brand/30"
                     >
                       <p className="text-xs">
-                        Fuel Efficiency Level {drone.fuelEfficiencyLevel}/5
+                        Fuel Efficiency Level {drone.fuelEfficiencyLevel}/{displayMaxLevel}
                       </p>
                       <p className="text-[10px] text-subtle">
                         Reduces fuel cost by{" "}
@@ -512,25 +549,20 @@ export default function DroneDeliveryPanel() {
                         <Gauge className="w-3.5 h-3.5 text-warning" />
                         <div>
                           <p className="text-xs text-subtle">Speed</p>
-                          <UpgradeBar level={drone.speedLevel} />
+                          <UpgradeBar level={drone.speedLevel} maxLevel={displayMaxLevel} />
                         </div>
                       </div>
                       <Button
                         size="sm"
                         variant="outline"
                         className="h-6 text-[10px] px-2 border-warning/30 text-warning hover:bg-warning/20"
-                        disabled={
-                          drone.speedLevel >= 5 ||
-                          money < 500 * drone.speedLevel
-                        }
+                        disabled={upgradeDisabled("speed", drone.speedLevel)}
                         onClick={(e) => {
                           e.stopPropagation();
-                          store.upgradeDrone(drone.id, "speed");
+                          void store.upgradeDrone(drone.id, "speed");
                         }}
                       >
-                        {drone.speedLevel >= 5
-                          ? "MAX"
-                          : `$${formatNumber(500 * drone.speedLevel)}`}
+                        {upgradeLabel("speed", drone.speedLevel)}
                       </Button>
                     </div>
 
@@ -540,25 +572,20 @@ export default function DroneDeliveryPanel() {
                         <Package className="w-3.5 h-3.5 text-success" />
                         <div>
                           <p className="text-xs text-subtle">Capacity</p>
-                          <UpgradeBar level={drone.capacityLevel} />
+                          <UpgradeBar level={drone.capacityLevel} maxLevel={displayMaxLevel} />
                         </div>
                       </div>
                       <Button
                         size="sm"
                         variant="outline"
                         className="h-6 text-[10px] px-2 border-success/30 text-success hover:bg-success/20"
-                        disabled={
-                          drone.capacityLevel >= 5 ||
-                          money < 800 * drone.capacityLevel
-                        }
+                        disabled={upgradeDisabled("capacity", drone.capacityLevel)}
                         onClick={(e) => {
                           e.stopPropagation();
-                          store.upgradeDrone(drone.id, "capacity");
+                          void store.upgradeDrone(drone.id, "capacity");
                         }}
                       >
-                        {drone.capacityLevel >= 5
-                          ? "MAX"
-                          : `$${formatNumber(800 * drone.capacityLevel)}`}
+                        {upgradeLabel("capacity", drone.capacityLevel)}
                       </Button>
                     </div>
 
@@ -568,25 +595,20 @@ export default function DroneDeliveryPanel() {
                         <Fuel className="w-3.5 h-3.5 text-domain" />
                         <div>
                           <p className="text-xs text-subtle">Fuel Efficiency</p>
-                          <UpgradeBar level={drone.fuelEfficiencyLevel} />
+                          <UpgradeBar level={drone.fuelEfficiencyLevel} maxLevel={displayMaxLevel} />
                         </div>
                       </div>
                       <Button
                         size="sm"
                         variant="outline"
                         className="h-6 text-[10px] px-2 border-domain/30 text-domain hover:bg-domain/20"
-                        disabled={
-                          drone.fuelEfficiencyLevel >= 5 ||
-                          money < 600 * drone.fuelEfficiencyLevel
-                        }
+                        disabled={upgradeDisabled("fuelEfficiency", drone.fuelEfficiencyLevel)}
                         onClick={(e) => {
                           e.stopPropagation();
-                          store.upgradeDrone(drone.id, "fuelEfficiency");
+                          void store.upgradeDrone(drone.id, "fuelEfficiency");
                         }}
                       >
-                        {drone.fuelEfficiencyLevel >= 5
-                          ? "MAX"
-                          : `$${formatNumber(600 * drone.fuelEfficiencyLevel)}`}
+                        {upgradeLabel("fuelEfficiency", drone.fuelEfficiencyLevel)}
                       </Button>
                     </div>
                   </div>

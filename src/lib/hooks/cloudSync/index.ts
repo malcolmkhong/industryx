@@ -17,6 +17,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   useContext,
@@ -42,13 +43,24 @@ export function useCloudSync(): CloudSyncState {
     );
   }
   const { service } = ctx;
-  const { user } = useAuth();
-  const userId = user?.id ?? null;
+  const { user, isGuest } = useAuth();
+  const signedIn = user !== null;
 
+  // The bootstrap (AuthProvider.applyServerState) is the only place that
+  // assigns a cloud-sync identity: signed-in players get their user id,
+  // guests get none (no manual, auto or unload saves). This hook may only
+  // REVOKE it — when the session is a guest's or the session ends — and
+  // never hands a user id (e.g. a guest's anonymous id) to the service.
+  // A null `user` at mount is not a sign-out (the session mirror may lag
+  // the bootstrap), so only a signed-in → signed-out transition revokes.
+  const wasSignedIn = useRef(false);
   useEffect(() => {
-    service.setUserId(userId);
+    if (isGuest || (wasSignedIn.current && !signedIn)) {
+      service.setUserId(null);
+    }
+    wasSignedIn.current = signedIn;
     return () => {};
-  }, [service, userId]);
+  }, [service, signedIn, isGuest]);
 
   const snapshot = useSyncExternalStore(
     (cb) => service.subscribe(cb),
@@ -86,7 +98,11 @@ export function useCloudSync(): CloudSyncState {
       const r = await service.load();
       if (r.success && r.data && r.conflict === "cloud") {
         try {
-          applyServerState(r.data);
+          // Ordering guard (T11): a load that resolves after a newer
+          // live-tick/action response must not roll the store back.
+          applyServerState(r.data, undefined, {
+            stateVersion: service.getServerAuthority().serverStateVersion,
+          });
         } catch {
           // local state stays untouched on apply failure
         }

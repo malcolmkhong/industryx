@@ -424,7 +424,7 @@ export default function AIAdvisorPanel() {
   const {
     powerGrid, buildings, productionSnapshot, resources, resourceCapacity,
     money, completedResearch, prestigeState, activeResearch, researchPoints,
-    market, setActiveTab,
+    market, setActiveTab, buildBuilding, sellResource, upgradeStorage,
   } = useGameStore(useShallow((state) => ({
     powerGrid: state.powerGrid,
     buildings: state.buildings,
@@ -438,6 +438,9 @@ export default function AIAdvisorPanel() {
     researchPoints: state.researchPoints,
     market: state.market,
     setActiveTab: state.setActiveTab,
+    buildBuilding: state.buildBuilding,
+    sellResource: state.sellResource,
+    upgradeStorage: state.upgradeStorage,
   })));
 
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
@@ -452,22 +455,22 @@ export default function AIAdvisorPanel() {
 
   const handleQuickAction = useCallback((action: QuickAction) => {
     if (action.type === 'buildNow' && action.buildingType && action.affordable) {
-      useGameStore.getState().buildBuilding(action.buildingType);
+      buildBuilding(action.buildingType);
     } else if (action.type === 'sell50' && action.resource) {
-      const state = useGameStore.getState();
-      const stock = state.resources[action.resource] ?? 0;
+      // Amount is a client-side request; the server validates stock.
+      const stock = resources[action.resource] ?? 0;
       const sellAmount = Math.floor(stock * 0.5);
       if (sellAmount > 0) {
-        state.sellResource(action.resource, sellAmount);
+        sellResource(action.resource, sellAmount);
       }
     } else if (action.type === 'upgradeStorage' && action.resource) {
-      useGameStore.getState().upgradeStorage(action.resource, 1);
+      upgradeStorage(action.resource, 1);
     } else if (action.type === 'goToPower') {
-      useGameStore.getState().setActiveTab('power');
+      setActiveTab('power');
     } else if (action.type === 'goToTab' && action.tab) {
-      useGameStore.getState().setActiveTab(action.tab);
+      setActiveTab(action.tab);
     }
-  }, []);
+  }, [buildBuilding, sellResource, upgradeStorage, setActiveTab, resources]);
 
   // --- Calculate Health Score with Breakdown ---
   const healthBreakdown = useMemo((): HealthBreakdown => {

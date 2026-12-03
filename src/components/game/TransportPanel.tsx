@@ -57,6 +57,10 @@ import { motion, AnimatePresence } from "framer-motion";
 import { GameIcon } from "@/components/icons";
 import { TIER_INFO } from "@/lib/game/progression/tiers";
 import { formatRemaining } from "@/lib/utils/time";
+import {
+  ConnectAllDialog,
+  type ConnectAllRoute,
+} from "@/components/game/transport/ConnectAllDialog";
 
 // --- Tier Color Map (ERD visualization) ---
 // Derived from central TIER_INFO. Extra `fill` field for SVG nodes.
@@ -1632,14 +1636,7 @@ export function TransportPanel() {
 
   // --- Auto-Connect All ---
   const connectAllData = useMemo(() => {
-    const routes: {
-      from: string;
-      to: string;
-      resource: ResourceType;
-      fromName: string;
-      toName: string;
-      resName: string;
-    }[] = [];
+    const routes: ConnectAllRoute[] = [];
     const existingRoutes = new Set(
       store.transportLines.map(
         (l) => `${l.fromBuilding}-${l.toBuilding}-${l.carriesResource}`,
@@ -3523,106 +3520,15 @@ export function TransportPanel() {
           </motion.div>
         )}
       </AnimatePresence>
-      {/* Connect All Confirmation Dialog */}
-      <AnimatePresence>
-        {showConnectAllDialog && (
-          <motion.div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Connect all routes confirmation"
-            onClick={() => setShowConnectAllDialog(false)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setShowConnectAllDialog(false);
-            }}
-            tabIndex={0}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-          >
-            <motion.div
-              className="bg-card rounded-xl border border-brand/50 p-6 max-w-md w-full mx-4 shadow-[0_0_40px_rgba(34,211,238,0.15)]"
-              role="presentation"
-              onClick={(e) => e.stopPropagation()}
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              transition={{ duration: 0.18 }}
-            >
-              <div className="flex items-center gap-2 mb-4">
-                <Link2 className="w-5 h-5 text-brand" />
-                <h3 className="text-base font-bold text-brand">
-                  Connect All Routes
-                </h3>
-              </div>
-              <p className="text-xs text-subtle mb-3">
-                This will create{" "}
-                <span className="text-brand font-bold">
-                  {connectAllData.routes.length}
-                </span>{" "}
-                transport lines using{" "}
-                <GameIcon
-                  icon={TRANSPORT_DEFS[CHEAPEST_TYPE].icon}
-                  size={14}
-                  className="inline-flex"
-                />{" "}
-                {TRANSPORT_DEFS[CHEAPEST_TYPE].name} (cheapest).
-              </p>
-              <div className="bg-background rounded-lg p-3 mb-4 max-h-40 overflow-y-auto game-scrollbar">
-                {connectAllData.routes.slice(0, 20).map((r, i) => (
-                  <div
-                    key={`${r.from}-${r.to}-${r.resource}`}
-                    className="flex items-center gap-1.5 text-[10px] text-subtle py-0.5"
-                  >
-                    <span className="text-muted-label">{i + 1}.</span>
-                    <span>{r.fromName}</span>
-                    <ArrowRight className="w-2.5 h-2.5 text-brand" />
-                    <span>{r.resName}</span>
-                    <ArrowRight className="w-2.5 h-2.5 text-brand" />
-                    <span>{r.toName}</span>
-                  </div>
-                ))}
-                {connectAllData.routes.length > 20 && (
-                  <div className="text-[10px] text-muted-label mt-1">
-                    ...and {connectAllData.routes.length - 20} more
-                  </div>
-                )}
-              </div>
-              <div className="flex items-center justify-between mb-4">
-                <span className="text-xs text-subtle">Total Cost:</span>
-                <span
-                  className={`text-sm font-bold font-mono ${connectAllData.canAfford ? "text-success" : "text-danger"}`}
-                >
-                  ${formatNumber(connectAllData.totalCost)}
-                </span>
-              </div>
-              <div className="flex gap-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="flex-1 h-8 text-xs border-muted-label text-subtle hover:bg-muted-label"
-                  onClick={() => setShowConnectAllDialog(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  className="flex-1 h-8 text-xs bg-brand hover:bg-brand text-white"
-                  onClick={handleConnectAll}
-                  disabled={
-                    !connectAllData.canAfford ||
-                    connectAllData.routes.length === 0
-                  }
-                >
-                  <Link2 className="w-3.5 h-3.5 mr-1" />
-                  Connect All
-                </Button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <ConnectAllDialog
+        open={showConnectAllDialog}
+        onClose={() => setShowConnectAllDialog(false)}
+        onConfirm={handleConnectAll}
+        routes={connectAllData.routes}
+        totalCost={connectAllData.totalCost}
+        canAfford={connectAllData.canAfford}
+        transportType={CHEAPEST_TYPE}
+      />
 
     </div>
   );

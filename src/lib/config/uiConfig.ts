@@ -20,8 +20,17 @@ export const UI_CONFIG = {
   // GlobalResourceMonitorPanel toast disappear
   globalResourceToastMs: 2_500,
 
-  // Header headline rotation
+  // Header headline rotation (static fallback when motion is reduced)
   headlineRotationMs: 5_000,
+
+  // Floating news ticker: only unread notifications this recent (in game
+  // ticks) count as "relevant news"; at most this many are scrolled.
+  newsTickerRecentTicks: 600,
+  newsTickerMaxItems: 5,
+  // Scroll speed: ms per character of the looped strip, with a floor so
+  // short headlines do not race past.
+  newsTickerMsPerChar: 110,
+  newsTickerMinDurationMs: 12_000,
 
   // Cloud-sync idle reset delay
   cloudStatusIdleResetMs: 2_000,

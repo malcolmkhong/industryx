@@ -2,28 +2,33 @@
 
 import { useMemo, useState } from 'react';
 import { useGameStore, formatNumber, getBuildingCost, isBuildingUnlocked, computeNetIncomePerMinute } from '@/lib/game/state/store';
-import { BUILDING_DEFS, RESOURCE_META, RESEARCH_TREE, RANK_THRESHOLDS, WEATHER_DEFS } from '@/lib/game/config/configCache';
+import { BUILDING_DEFS, RESOURCE_META, RESEARCH_TREE } from '@/lib/game/config/configCache';
 import { useConfigVersion } from '@/components/providers/GameConfigProvider';
+import { useDailyRewardSchedule } from '@/lib/hooks/page/useDailyRewardSchedule';
 import { PanelStatCard } from '@/components/game/shared/PanelStatCard';
 import { TierCard } from '@/components/game/shared/TierCard';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useTickFormat } from '@/lib/hooks/useTickFormat';
 import { useNavigateToTab } from '@/lib/hooks/page/useNavigateToTab';
 import { formatByMode, formatRemaining, formatDuration } from '@/lib/utils/time';
 import {
   Factory, Users, Zap, TrendingUp, AlertTriangle, FlaskConical,
   Activity, Pickaxe, Cog, Shield, Clock, Bell,
-  ArrowUpRight, ArrowDownRight, Minus, Timer,
-  Database, Wrench, Globe, ArrowRight, Trophy, Package,
-  CheckCircle2, XCircle, CloudSun, Pin, X as XIcon,
+  ArrowUpRight, ArrowDownRight, Timer,
+  Database, Wrench, Globe, ArrowRight, Trophy,
+  CheckCircle2, XCircle, Pin, X as XIcon,
   Gauge, Wallet, BarChart3, DollarSign, Gem, Crown, Star,
-  ChevronDown, ChevronUp, GitBranch
+  GitBranch
 } from 'lucide-react';
-import type { BuildingType, ResourceType, WeatherType } from "@/lib/game/shared/types/types";
+import type { BuildingType, ResourceType } from "@/lib/game/shared/types/types";
 import { motion, AnimatePresence } from 'framer-motion';
 import { GameIcon } from '@/components/icons';
+import { DashboardSection, BuildingCategoryRow } from '@/components/game/dashboard/DashboardLayoutParts';
+import { RankBar } from '@/components/game/dashboard/RankBar';
+import { WeatherInfoCard } from '@/components/game/dashboard/WeatherInfoCard';
+import { IncomeChart } from '@/components/game/dashboard/IncomeChart';
+import { EfficiencyRing } from '@/components/game/dashboard/EfficiencyRing';
 
 export function DashboardPanel() {
   useConfigVersion();
@@ -56,7 +61,6 @@ export function DashboardPanel() {
   const activeResearch = useGameStore((s) => s.activeResearch);
   const researchProgress = useGameStore((s) => s.researchProgress);
   const notifications = useGameStore((s) => s.notifications);
-  const loginStreak = useGameStore((s) => s.loginStreak);
   const quests = useGameStore((s) => s.quests);
   const trackedQuest = useGameStore((s) => s.trackedQuest);
   const activeEvents = useGameStore((s) => s.activeEvents);
@@ -158,13 +162,13 @@ export function DashboardPanel() {
     buildBuilding(type);
   };
 
-  // Check if there's an unclaimed daily reward
-  const hasUnclaimedDailyReward = useMemo(() => {
-    const ls = loginStreak;
-    if (!ls.lastLoginDate) return false;
-    const currentDay = ((ls.currentStreak - 1) % 7) + 1;
-    return ls.weeklyRewards.some(r => r.day === currentDay && !r.claimed);
-  }, [loginStreak]);
+  // Daily reward badge: same rule as the server claim validator
+  // (getClaimableDailyReward) — the NEW streak's slot, once per UTC day,
+  // including first-time players (empty track, no lastLoginDate).
+  const { schedule: dailyRewardSchedule } = useDailyRewardSchedule();
+  const hasUnclaimedDailyReward = dailyRewardSchedule.status === 'claimable';
+  const claimableDailyRewardDay =
+    dailyRewardSchedule.status === 'claimable' ? dailyRewardSchedule.day : null;
 
   // Empire Score calculation
   const empireScore = useMemo(() => {
@@ -245,7 +249,7 @@ export function DashboardPanel() {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[10px] text-premium/70 uppercase tracking-wider font-semibold">Day {((loginStreak.currentStreak - 1) % 7) + 1}</span>
+            <span className="text-[10px] text-premium/70 uppercase tracking-wider font-semibold">Day {claimableDailyRewardDay}</span>
             <ArrowRight className="w-4 h-4 text-premium/50 group-hover:text-premium group-hover:translate-x-0.5 transition-all" />
           </div>
         </motion.button>
@@ -1144,545 +1148,6 @@ export function DashboardPanel() {
   );
 }
 
-// --- Sub-components ---
+// --- Sub-components live in ./dashboard/ (DashboardLayoutParts, RankBar,
+// WeatherInfoCard, IncomeChart, EfficiencyRing). ---
 
-function DashboardSection({
-  title,
-  subtitle,
-  icon,
-  open,
-  onOpenChange,
-  children,
-}: {
-  title: string;
-  subtitle: string;
-  icon: React.ReactNode;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <Collapsible open={open} onOpenChange={onOpenChange} className="space-y-3">
-      <CollapsibleTrigger asChild>
-        <button
-          type="button"
-          className="w-full rounded-xl border border-border bg-card px-4 py-3 text-left hover:border-brand/40 hover:bg-background/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
-          aria-label={`${open ? 'Collapse' : 'Expand'} ${title}`}
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="shrink-0">{icon}</span>
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-subtle truncate">{title}</h3>
-                <p className="text-[10px] text-muted-label truncate">{subtitle}</p>
-              </div>
-            </div>
-            {open ? (
-              <ChevronUp className="w-4 h-4 text-muted-label shrink-0" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-muted-label shrink-0" aria-hidden="true" />
-            )}
-          </div>
-        </button>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="space-y-4">
-        {children}
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-function BuildingCategoryRow({
-  icon,
-  label,
-  count,
-  total,
-  color,
-  bgColor,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  count: number;
-  total: number;
-  color: string;
-  bgColor: string;
-}) {
-  const pct = total > 0 ? (count / total) * 100 : 0;
-
-  return (
-    <div className="flex items-center gap-3">
-      <div className={`${color} w-5 shrink-0`}>{icon}</div>
-      <div className="flex-1">
-        <div className="flex items-center justify-between mb-0.5">
-          <span className="text-xs text-subtle">{label}</span>
-          <span className="text-xs text-subtle font-mono">{count}</span>
-        </div>
-        <div className="h-1 bg-muted-label rounded-full overflow-hidden">
-          <div
-            className={`h-full ${bgColor} rounded-full transition-all duration-500`}
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// --- Rank Bar Component ---
-function RankBar() {
-  const totalMoneyEarned = useGameStore((s) => s.totalMoneyEarned);
-  const buildings = useGameStore((s) => s.buildings);
-  const completedResearch = useGameStore((s) => s.completedResearch);
-  const contractsCompleted = useGameStore((s) => s.stats.contractsCompleted);
-  const totalPrestiges = useGameStore((s) => s.prestigeState.totalPrestiges);
-  const navigateToTab = useNavigateToTab();
-
-  const rank = useMemo(() => {
-    const score = Math.floor(
-      (totalMoneyEarned ?? 0) +
-        (buildings?.length ?? 0) * 100 +
-        (completedResearch?.length ?? 0) * 200 +
-        (contractsCompleted ?? 0) * 50 +
-        (totalPrestiges ?? 0) * 500,
-    );
-    const fallbackRank = {
-      name: "Apprentice",
-      icon: "game-icons:medal",
-      color: "#a0a0a0",
-      minScore: 0,
-    };
-    const rankThresholds = Array.isArray(RANK_THRESHOLDS)
-      ? RANK_THRESHOLDS.filter((candidate) => (
-          candidate &&
-          typeof candidate.name === "string" &&
-          typeof candidate.minScore === "number" &&
-          Number.isFinite(candidate.minScore)
-        ))
-      : [];
-    const thresholds = rankThresholds.length > 0 ? rankThresholds : [fallbackRank];
-
-    let currentRank = thresholds[0] ?? fallbackRank;
-    let nextRank = thresholds[1] ?? null;
-    for (let i = thresholds.length - 1; i >= 0; i--) {
-      const candidate = thresholds[i];
-      if (candidate && score >= candidate.minScore) {
-        currentRank = candidate;
-        nextRank = thresholds[i + 1] ?? null;
-        break;
-      }
-    }
-
-    const progress = nextRank
-      ? (score - currentRank.minScore) / (nextRank.minScore - currentRank.minScore)
-      : 1;
-
-    return {
-      name: currentRank.name ?? fallbackRank.name,
-      icon: currentRank.icon ?? fallbackRank.icon,
-      color: currentRank.color ?? fallbackRank.color,
-      score,
-      nextRankScore: nextRank?.minScore ?? null,
-      progress: Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 1)),
-    };
-  }, [buildings, completedResearch, contractsCompleted, totalMoneyEarned, totalPrestiges]);
-
-  const nextRankScore = rank.nextRankScore;
-
-  const nextRank = nextRankScore !== null
-    ? RANK_THRESHOLDS.find((r) => r.minScore === nextRankScore)
-    : null;
-  const hasNextRank = nextRankScore !== null;
-
-  return (
-    <div
-      className="game-card rounded-xl bg-card p-4 border border-border relative overflow-hidden"
-      style={{ borderColor: `${rank.color}30` }}
-    >
-      {/* Background glow */}
-      <div
-        className="absolute inset-0 opacity-[0.03]"
-        style={{ background: `radial-gradient(ellipse at 20% 50%, ${rank.color}, transparent 70%)` }}
-      />
-
-      <div className="relative z-10 flex items-center gap-4">
-        <div className="flex-1 min-w-0">
-          <TierCard
-            label="Rank"
-            name={rank.name}
-            score={rank.score}
-            color={rank.color}
-            gameIcon={rank.icon}
-            nextLabel={nextRank?.name}
-            nextScore={hasNextRank ? nextRankScore : undefined}
-            progress={rank.progress}
-            isMax={!hasNextRank}
-          />
-        </div>
-
-        {/* Quick storage upgrade button */}
-        <div className="hidden sm:flex flex-col items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 text-[10px] border-premium/50/50 text-premium hover:bg-premium/20/20"
-            onClick={() => navigateToTab('storage')}
-          >
-            <Package className="w-3 h-3 mr-1" />
-            Upgrade Storage
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// --- Weather Info Card Component ---
-function WeatherInfoCard() {
-  const weather = useGameStore((s) => s.weather);
-  const gameTickLocal = useGameStore((s) => s.gameTick);
-  const currentWeather = weather.current as WeatherType;
-  const weatherDef = WEATHER_DEFS[currentWeather];
-  if (!weatherDef) return null;
-
-  const ticksUntilChange = Math.max(0, weather.nextChange - gameTickLocal);
-  const isEffectActive = currentWeather !== 'clear' && weather.remaining > 0;
-
-  // Gradient backgrounds based on weather type
-  const weatherGradients: Record<string, string> = {
-    clear: 'from-muted-label/10/30 to-muted-label/20',
-    sunny: 'from-warning/25 to-domain/20/15',
-    rainy: 'from-muted-label/25/25 to-muted-label/20',
-    stormy: 'from-research/30 to-muted-label/25',
-    foggy: 'from-muted-label/20/25 to-muted-label/10/20',
-    snowy: 'from-200-blue/10 to-research/20/15',
-  };
-
-  // Border colors based on weather
-  const weatherBorders: Record<string, string> = {
-    clear: 'border-muted-label/20/40',
-    sunny: 'border-warning/60/40',
-    rainy: 'border-brand/40',
-    stormy: 'border-research/40',
-    foggy: 'border-muted-label/40',
-    snowy: 'border-brand/30',
-  };
-
-  const prodEffect = weatherDef.productionMultiplier - 1;
-  const solarEffect = weatherDef.solarMultiplier - 1;
-  const windEffect = weatherDef.windMultiplier - 1;
-
-  // Animated weather particles
-  const renderWeatherParticles = () => {
-    if (currentWeather === 'clear') return null;
-    
-    const particles: React.ReactElement[] = [];
-    const count = currentWeather === 'stormy' ? 12 : currentWeather === 'rainy' ? 8 : 6;
-    
-    for (let i = 0; i < count; i++) {
-      const left = `${(i / count) * 100}%`;
-      const delay = `${i * 0.15}s`;
-      const duration = currentWeather === 'stormy' ? '0.6s' : currentWeather === 'rainy' ? '0.8s' : '1.5s';
-      
-      let particleClass = '';
-      if (currentWeather === 'rainy' || currentWeather === 'stormy') {
-        particleClass = 'weather-rain-drop';
-      } else if (currentWeather === 'snowy') {
-        particleClass = 'weather-snow-flake';
-      } else if (currentWeather === 'sunny') {
-        particleClass = 'weather-sun-ray';
-      } else if (currentWeather === 'foggy') {
-        particleClass = 'weather-fog-wisp';
-      }
-      
-      particles.push(
-        <div
-          key={i}
-          className={`absolute ${particleClass}`}
-          style={{ 
-            left, 
-            animationDelay: delay, 
-            animationDuration: duration,
-            top: currentWeather === 'sunny' ? '0' : '0',
-          }}
-        />
-      );
-    }
-    return particles;
-  };
-
-  return (
-    <div className={`weather-card-${currentWeather} game-card rounded-xl bg-linear-to-br ${weatherGradients[currentWeather] || ''} p-4 border ${weatherBorders[currentWeather] || 'border-border'} relative overflow-hidden`}>
-      {/* Animated weather particles */}
-      <div className="absolute inset-0 pointer-events-none overflow-hidden">
-        {renderWeatherParticles()}
-      </div>
-
-      <div className="relative z-10">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <CloudSun className="w-4 h-4 text-brand" />
-            <h3 className="text-sm font-semibold text-brand">Weather</h3>
-          </div>
-          {isEffectActive && (
-            <Badge variant="outline" className="text-[9px] border-domain/40 text-domain bg-domain/20">
-              ACTIVE
-            </Badge>
-          )}
-        </div>
-
-        {/* Current weather display */}
-        <div className="flex items-center gap-3 mb-3">
-          <div className="text-3xl"><GameIcon icon={weatherDef.icon} size={32} /></div>
-          <div>
-            <p className="text-sm font-bold text-subtle">{weatherDef.name}</p>
-            <p className="text-[10px] text-subtle line-clamp-2">{weatherDef.description}</p>
-          </div>
-        </div>
-
-        {/* Multiplier effects */}
-        <div className="grid grid-cols-3 gap-2 mb-3">
-          <div className="bg-background/60 rounded-lg p-3 text-center">
-            <div className="text-[9px] text-muted-label mb-0.5">Production</div>
-            <div className={`text-xs font-bold font-mono flex items-center justify-center gap-0.5 ${
-              prodEffect > 0 ? 'text-success' : prodEffect < 0 ? 'text-danger' : 'text-subtle'
-            }`}>
-              {prodEffect > 0 ? <ArrowUpRight className="w-2.5 h-2.5" /> : prodEffect < 0 ? <ArrowDownRight className="w-2.5 h-2.5" /> : <Minus className="w-2.5 h-2.5" />}
-              {prodEffect >= 0 ? '+' : ''}{(prodEffect * 100).toFixed(0)}%
-            </div>
-          </div>
-          <div className="bg-background/60 rounded-lg p-3 text-center">
-            <div className="text-[9px] text-muted-label mb-0.5">Solar</div>
-            <div className={`text-xs font-bold font-mono flex items-center justify-center gap-0.5 ${
-              solarEffect > 0 ? 'text-success' : solarEffect < 0 ? 'text-danger' : 'text-subtle'
-            }`}>
-              {solarEffect > 0 ? <ArrowUpRight className="w-2.5 h-2.5" /> : solarEffect < 0 ? <ArrowDownRight className="w-2.5 h-2.5" /> : <Minus className="w-2.5 h-2.5" />}
-              {solarEffect >= 0 ? '+' : ''}{(solarEffect * 100).toFixed(0)}%
-            </div>
-          </div>
-          <div className="bg-background/60 rounded-lg p-3 text-center">
-            <div className="text-[9px] text-muted-label mb-0.5">Wind</div>
-            <div className={`text-xs font-bold font-mono flex items-center justify-center gap-0.5 ${
-              windEffect > 0 ? 'text-success' : windEffect < 0 ? 'text-danger' : 'text-subtle'
-            }`}>
-              {windEffect > 0 ? <ArrowUpRight className="w-2.5 h-2.5" /> : windEffect < 0 ? <ArrowDownRight className="w-2.5 h-2.5" /> : <Minus className="w-2.5 h-2.5" />}
-              {windEffect >= 0 ? '+' : ''}{(windEffect * 100).toFixed(0)}%
-            </div>
-          </div>
-        </div>
-
-        {/* Time until next change */}
-        <div className="flex items-center justify-between text-[10px]">
-          <span className="text-muted-label flex items-center gap-1">
-            <Clock className="w-2.5 h-2.5" />
-            {isEffectActive ? 'Weather ends in' : 'Next change in'}
-          </span>
-          <span className="text-brand font-mono">
-            {isEffectActive ? formatRemaining(weather.remaining) : formatRemaining(ticksUntilChange)}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// --- Income Sparkline Chart Component ---
-function IncomeChart() {
-  const productionSnapshot = useGameStore((s) => s.productionSnapshot);
-  const totalMoneyEarned = useGameStore((s) => s.totalMoneyEarned);
-  // Generate projected income data points for sparkline based on current rates
-  const sparklineData = useMemo(() => {
-    const payoutPerCycle = productionSnapshot.payoutPerCycle || 0;
-    const currentIncome = payoutPerCycle * 6; // per minute
-    const totalEarned = totalMoneyEarned;
-    
-    // Create a projected trend: simulate growth from low to current income
-    // Use current production rates to build a realistic curve
-    const points: number[] = [];
-    const numPoints = 30;
-    
-    if (totalEarned === 0 && currentIncome === 0) {
-      // No data - flat line at zero
-      return Array(numPoints).fill(0);
-    }
-    
-    // Build a growth curve: starts small, accelerates, reaches current rate
-    for (let i = 0; i < numPoints; i++) {
-      const t = i / (numPoints - 1); // 0 to 1
-      // Sigmoid-like growth curve that ends at currentIncome
-      const growthFactor = 1 / (1 + Math.exp(-6 * (t - 0.4)));
-      // Add some noise for visual interest
-      const noise = (Math.sin(i * 2.7 + totalEarned * 0.001) * 0.1 + 1);
-      const value = currentIncome * growthFactor * noise;
-      points.push(Math.max(0, value));
-    }
-    
-    return points;
-  }, [productionSnapshot.payoutPerCycle, totalMoneyEarned]);
-
-  const payoutPerCycle = productionSnapshot.payoutPerCycle || 0;
-  const incomePerMin = payoutPerCycle * 6;
-
-  // SVG sparkline dimensions
-  const width = 200;
-  const height = 60;
-  const padding = 4;
-  const chartWidth = width - padding * 2;
-  const chartHeight = height - padding * 2;
-
-  const maxVal = Math.max(...sparklineData, 1);
-  const minVal = Math.min(...sparklineData, 0);
-
-  // Generate SVG path
-  const points = sparklineData.map((val, i) => {
-    const x = padding + (i / (sparklineData.length - 1)) * chartWidth;
-    const y = padding + chartHeight - ((val - minVal) / (maxVal - minVal || 1)) * chartHeight;
-    return `${x},${y}`;
-  });
-
-  const linePath = `M${points.join(' L')}`;
-  const areaPath = `${linePath} L${padding + chartWidth},${padding + chartHeight} L${padding},${padding + chartHeight} Z`;
-
-  return (
-    <div className="game-card rounded-xl bg-card p-4 border border-border">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <TrendingUp className="w-4 h-4 text-success" />
-          <h3 className="text-sm font-semibold text-success">Income Trend</h3>
-        </div>
-        <span className="text-[10px] text-muted-label">projected</span>
-      </div>
-      <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-        <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="w-full max-w-50 shrink-0">
-          <defs>
-            <linearGradient id="incomeGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#22c55e" stopOpacity="0.3" />
-              <stop offset="100%" stopColor="#22c55e" stopOpacity="0.02" />
-            </linearGradient>
-            <linearGradient id="incomeLineGradient" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#16a34a" stopOpacity="0.5" />
-              <stop offset="50%" stopColor="#22c55e" />
-              <stop offset="100%" stopColor="#4ade80" />
-            </linearGradient>
-          </defs>
-          {/* Grid lines */}
-          {[0.25, 0.5, 0.75].map((ratio) => (
-            <line
-              key={ratio}
-              x1={padding}
-              y1={padding + chartHeight * ratio}
-              x2={padding + chartWidth}
-              y2={padding + chartHeight * ratio}
-              stroke="#1f2937"
-              strokeWidth="0.5"
-            />
-          ))}
-          {/* Area fill */}
-          <path d={areaPath} fill="url(#incomeGradient)" />
-          {/* Line */}
-          <path
-            d={linePath}
-            fill="none"
-            stroke="url(#incomeLineGradient)"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          {/* End dot */}
-          {points.length > 0 && (
-            <circle
-              cx={points[points.length - 1].split(',')[0]}
-              cy={points[points.length - 1].split(',')[1]}
-              r="3"
-              fill="#22c55e"
-              stroke="#0a0e17"
-              strokeWidth="1.5"
-            />
-          )}
-        </svg>
-        <div className="flex-1 min-w-0">
-          <div className="text-sm font-bold text-success font-mono">
-            ${formatNumber(incomePerMin)}/min
-          </div>
-          <div className="text-[10px] text-muted-label mt-0.5">
-            Total earned: ${formatNumber(totalMoneyEarned)}
-          </div>
-          {incomePerMin > 0 && (
-            <div className="text-[9px] text-muted-label mt-0.5">
-              ~${formatNumber(incomePerMin * 60)}/hr
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// --- Production Efficiency Ring Component ---
-function EfficiencyRing({ efficiency, overload }: { efficiency: number; overload: boolean }) {
-  // efficiency: -1 means no power grid, 0-1 is the actual efficiency
-  const hasGrid = efficiency >= 0;
-  const pct = hasGrid ? Math.min(100, Math.max(0, efficiency * 100)) : 0;
-
-  // Color based on efficiency
-  const getColor = () => {
-    if (!hasGrid) return '#6b7280'; // gray
-    if (overload) return '#ef4444'; // red
-    if (pct >= 80) return '#22c55e'; // green
-    if (pct >= 60) return '#eab308'; // yellow
-    if (pct >= 30) return '#f97316'; // orange
-    return '#ef4444'; // red
-  };
-  const color = getColor();
-
-  // SVG ring dimensions
-  const size = 64;
-  const strokeWidth = 6;
-  const radius = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference - (pct / 100) * circumference;
-
-  return (
-    <div className="game-card rounded-xl bg-card p-3 border border-border flex flex-col items-center justify-center" style={{ minHeight: '90px' }}>
-      <div className="relative" style={{ width: size, height: size }}>
-        <svg width={size} height={size} className="-rotate-90">
-          {/* Background ring */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={radius}
-            fill="none"
-            stroke="#1f2937"
-            strokeWidth={strokeWidth}
-          />
-          {/* Progress ring */}
-          {hasGrid && (
-            <motion.circle
-              cx={size / 2}
-              cy={size / 2}
-              r={radius}
-              fill="none"
-              stroke={color}
-              strokeWidth={strokeWidth}
-              strokeLinecap="round"
-              strokeDasharray={circumference}
-              initial={{ strokeDashoffset: circumference }}
-              animate={{ strokeDashoffset }}
-              transition={{ duration: 1, ease: 'easeOut' }}
-              style={{ filter: `drop-shadow(0 0 4px ${color}66)` }}
-            />
-          )}
-        </svg>
-        {/* Center text */}
-        <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className={`text-sm font-bold font-mono ${!hasGrid ? 'text-muted-label' : ''}`} style={hasGrid ? { color } : undefined}>
-            {!hasGrid ? 'N/A' : `${pct.toFixed(0)}%`}
-          </span>
-        </div>
-      </div>
-      <span className="text-[10px] text-muted-label mt-1">Efficiency</span>
-      {hasGrid && overload && (
-        <span className="text-[11px] text-danger font-semibold">OVERLOAD</span>
-      )}
-    </div>
-  );
-}

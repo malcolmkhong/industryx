@@ -31,6 +31,7 @@ import {
   Loader2,
   Clock,
   TrendingUp,
+  Check,
 } from "lucide-react";
 import { MarketPriceChart } from "./MarketPriceChart";
 import { formatRemaining } from "@/lib/utils/time";
@@ -235,6 +236,7 @@ async function executeTradeOnServer(
   error?: string;
   receiveAmount?: number;
   updatedResources?: Record<string, number>;
+  tradesCompleted?: number;
   serverValidated: boolean;
   retryAfter?: number;
   code?: string;
@@ -280,6 +282,7 @@ async function executeTradeOnServer(
       receiveAmount: (data as { receiveAmount?: number }).receiveAmount,
       updatedResources: (data as { resources?: Record<string, number> })
         .resources,
+      tradesCompleted: (data as { tradesCompleted?: number }).tradesCompleted,
       serverValidated: true,
       pricing: (data as { pricing?: TradePricing }).pricing,
     };
@@ -595,8 +598,11 @@ export function TradingPostPanel() {
 
         // P2-13: route through the store action boundary instead of
         // calling useGameStore.setState directly. The action applies
-        // the server-authoritative resources and bumps tradesCompleted.
-        currentState.applyTradeResources(serverResult.updatedResources);
+        // the server-authoritative resources and server-owned tradesCompleted.
+        currentState.applyTradeResources(
+          serverResult.updatedResources,
+          serverResult.tradesCompleted,
+        );
         currentState.addNotification(
           "success",
           `Traded ${formatNumber(gAmt)} ${RESOURCE_META[gRes]?.name ?? gRes} for ${finalReceiveAmount.toFixed(1)} ${RESOURCE_META[rRes]?.name ?? rRes}`,
@@ -806,7 +812,7 @@ export function TradingPostPanel() {
             variant="outline"
             className="text-[10px] border-success/30 text-success bg-success/20"
           >
-            ✓ Server-validated
+            <Check className="w-2.5 h-2.5 mr-1" aria-hidden="true" /> Server-validated
           </Badge>
         </div>
         <div className="text-xs text-muted-label">
@@ -1312,17 +1318,19 @@ export function TradingPostPanel() {
                   </span>
                   {entry.serverValidated ? (
                     <span
-                      className="text-[11px] text-success ml-1"
+                      className="text-success ml-1 inline-flex"
                       title="Server-validated"
                     >
-                      ✓
+                      <Check className="w-3 h-3" aria-hidden="true" />
+                      <span className="sr-only">Server-validated</span>
                     </span>
                   ) : (
                     <span
-                      className="text-[11px] text-warning ml-1"
+                      className="text-warning ml-1 inline-flex"
                       title="Optimistic (not server-validated)"
                     >
-                      ⚠
+                      <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                      <span className="sr-only">Optimistic, not server-validated</span>
                     </span>
                   )}
                   <span className="ml-auto text-[10px] text-muted-label shrink-0">

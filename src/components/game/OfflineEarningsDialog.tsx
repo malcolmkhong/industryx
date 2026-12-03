@@ -17,7 +17,13 @@ import type { ResourceType } from '@/lib/game/shared/types/types';
 interface OfflineEarningsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  offlineData: { resources: Record<string, number>; money: number; ticksElapsed: number } | null;
+  offlineData: {
+    resources: Record<string, number>;
+    money: number;
+    /** Payouts accrued while away that still await collection. */
+    pendingPayout?: number;
+    ticksElapsed: number;
+  } | null;
   onCollect: () => void;
 }
 
@@ -36,6 +42,10 @@ export function OfflineEarningsDialog({
   if (!offlineData) return null;
 
   const { resources, money, ticksElapsed } = offlineData;
+  const pendingPayout =
+    typeof offlineData.pendingPayout === 'number' && Number.isFinite(offlineData.pendingPayout)
+      ? Math.max(0, offlineData.pendingPayout)
+      : 0;
   const duration = formatDuration(ticksElapsed);
 
   // Show resources that have a meaningful gain (> 0.01)
@@ -85,7 +95,16 @@ export function OfflineEarningsDialog({
             </div>
           )}
 
-          {earnedResources.length === 0 && money === 0 && (
+          {pendingPayout >= 1 && (
+            <div className="flex items-center gap-2 rounded-md bg-muted/50 border border-border px-3 py-2">
+              <span className="text-sm text-muted-foreground font-medium">Payouts awaiting collection:</span>
+              <span className="ml-auto font-semibold tabular-nums">
+                ${formatNumber(Math.floor(pendingPayout))}
+              </span>
+            </div>
+          )}
+
+          {earnedResources.length === 0 && money === 0 && pendingPayout < 1 && (
             <p className="text-sm text-muted-foreground text-center py-2">
               No earnings while away — your factories were idle.
             </p>

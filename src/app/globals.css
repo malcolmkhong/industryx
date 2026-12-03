@@ -673,13 +673,11 @@ a:focus-visible {
   box-shadow: inset 3px 0 8px -2px rgba(0, 255, 242, 0.3);
 }
 
-/* ===== Top Bar Stat Badge Hover Effects ===== */
+/* ===== Top Bar Stat Badge Hover Effects =====
+   No hover scale: scaling a header pill shifts its neighbours and blurs
+   the value text. Only the border / glow animate. */
 .stat-badge {
-  transition: all 0.2s ease;
-}
-
-.stat-badge:hover {
-  transform: scale(1.05);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .stat-badge-money:hover {
@@ -888,13 +886,6 @@ a:focus-visible {
 /* Active state feedback for bottom tab items */
 .mobile-bottom-bar button:active {
   opacity: 0.7;
-}
-
-/* Ensure dialogs are properly positioned on mobile */
-@media (max-width: 640px) {
-  [role="dialog"] {
-    margin: 0.5rem;
-  }
 }
 
 /* ===== Building Construction Animation ===== */
@@ -1335,6 +1326,31 @@ a:focus-visible {
   background: linear-gradient(180deg, rgba(0, 255, 242, 0.03) 0%, #0a0e17 100%);
 }
 
+/* ===== Floating News Ticker (HeaderNewsTicker) ===== */
+/* The track holds the headline list twice; translating by -50% loops it
+   seamlessly. Duration is set inline from the headline length. */
+@keyframes news-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+.news-marquee-track {
+  animation-name: news-marquee;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.news-ticker-float:hover .news-marquee-track,
+.news-ticker-float:focus-within .news-marquee-track {
+  animation-play-state: paused;
+}
+
+/* Soft fade at both edges of the scrolling area. */
+.news-marquee {
+  mask-image: linear-gradient(90deg, transparent, #000 1.5rem, #000 calc(100% - 1.5rem), transparent);
+}
+
 /* ===== Stat Badge Separator ===== */
 .stat-badge-separator {
   width: 1px;
@@ -1405,6 +1421,7 @@ body.reduce-motion *::after {
   .glow-pulse,
   .streak-highlight,
   .news-ticker-content,
+  .news-marquee-track,
   .stat-card-gradient::after,
   .glow-border-cyan,
   .resource-bar-premium::after,
@@ -1414,8 +1431,13 @@ body.reduce-motion *::after {
   .upgrade-flash-anim,
   .drone-fly-anim,
   .selection-ring-pulse,
-  .resource-float-text {
+  .resource-float-text,
+  .neon-pulse {
     animation: none !important;
+  }
+
+  .stat-badge {
+    transition: none;
   }
 
   .game-card-premium:hover {

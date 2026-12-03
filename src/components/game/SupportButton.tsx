@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { MessageCircle, X, Plus, Send, ChevronLeft } from 'lucide-react';
+import { GameModalShell, GameModalTitle } from '@/components/game/shared/GameModalShell';
 
 interface Ticket {
   id: string;
@@ -131,29 +132,33 @@ export function SupportButton() {
         <span className="truncate">Support</span>
       </button>
 
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center pointer-events-none" role="dialog" aria-modal="true" aria-label="Support">
-          <button type="button" className="absolute inset-0 bg-black/60 cursor-default" onClick={() => setOpen(false)} aria-label="Close panel" />
-          <div className="relative w-full sm:w-100 max-h-150 bg-background/80 border border-muted-label/30 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col pointer-events-auto m-0 sm:m-4">
+      <GameModalShell
+        open={open}
+        onClose={() => setOpen(false)}
+        overlayClassName="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60"
+        contentClassName="relative w-full sm:w-100 max-h-150 bg-background/80 border border-muted-label/30 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col m-0 sm:m-4 focus:outline-none"
+      >
             <div className="flex items-center justify-between px-4 py-3 border-b border-muted-label/40 shrink-0">
               <div className="flex items-center gap-2">
                 {view === 'chat' && (
-                  <button type="button" onClick={() => { setView('list'); setSelectedTicket(null); }} className="text-muted-label hover:text-white">
-                    <ChevronLeft className="w-4 h-4" />
+                  <button type="button" onClick={() => { setView('list'); setSelectedTicket(null); }} className="text-muted-label hover:text-white" aria-label="Back to tickets">
+                    <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                   </button>
                 )}
-                <h3 className="text-sm font-semibold text-white">
-                  {view === 'list' ? 'Support' : view === 'new' ? 'New Ticket' : selectedTicket?.subject}
-                </h3>
+                <GameModalTitle asChild>
+                  <h3 className="text-sm font-semibold text-white">
+                    {view === 'list' ? 'Support' : view === 'new' ? 'New Ticket' : selectedTicket?.subject}
+                  </h3>
+                </GameModalTitle>
               </div>
               <div className="flex items-center gap-1">
                 {view === 'list' && (
-                  <button type="button" onClick={() => setView('new')} className="p-1 text-muted-label hover:text-white rounded">
-                    <Plus className="w-4 h-4" />
+                  <button type="button" onClick={() => setView('new')} className="p-1 text-muted-label hover:text-white rounded" aria-label="New ticket">
+                    <Plus className="w-4 h-4" aria-hidden="true" />
                   </button>
                 )}
-                <button type="button" onClick={() => setOpen(false)} className="p-1 text-muted-label hover:text-white rounded">
-                  <X className="w-4 h-4" />
+                <button type="button" onClick={() => setOpen(false)} className="p-1 text-muted-label hover:text-white rounded" aria-label="Close support">
+                  <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -260,15 +265,14 @@ export function SupportButton() {
                     onClick={sendMessage}
                     disabled={sending || !message.trim()}
                     className="p-2 bg-warning/70 hover:bg-warning/80 disabled:bg-background/40 text-white rounded-lg transition-colors"
+                    aria-label="Send message"
                   >
-                    <Send className="w-4 h-4" />
+                    <Send className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>
             )}
-          </div>
-        </div>
-      )}
+      </GameModalShell>
     </>
   );
 }
