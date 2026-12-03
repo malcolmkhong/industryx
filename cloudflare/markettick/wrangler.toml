@@ -13,6 +13,8 @@ mode = "smart"
 
 # Secrets (NOT committed). Set per environment via:
 #   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+#   npx wrangler secret put MARKET_TICK_SECRET   (required for manual POST;
+#     callers send `Authorization: Bearer <secret>`; unset => POST returns 503)
 # Then redeploy with `npx wrangler deploy`.
 #
 # Previous hardcoded key has been REMOVED for security — the
