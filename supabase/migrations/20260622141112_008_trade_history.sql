@@ -4,7 +4,7 @@
 -- Purpose: Formalize the trade_history table that exists on Supabase but has
 --          no migration file. If the project is reset, this table would be lost.
 --
--- Run this in Supabase SQL Editor (Dashboard â†’ SQL Editor â†’ New Query)
+-- Run this in Supabase SQL Editor (Dashboard → SQL Editor → New Query)
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS trade_history (

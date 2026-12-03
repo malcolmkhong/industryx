@@ -8,7 +8,7 @@
 -- NOTE: This migration uses CREATE TABLE IF NOT EXISTS so it is safe to run
 --       on an existing Supabase instance. It will NOT destroy any data.
 --
--- Run this in Supabase SQL Editor (Dashboard â†’ SQL Editor â†’ New Query)
+-- Run this in Supabase SQL Editor (Dashboard → SQL Editor → New Query)
 -- ============================================================================
 
 -- ============================================================================
@@ -625,7 +625,7 @@ END $$;
 
 
 -- ============================================================================
--- 19. game_config_balancing_rules (currently 0 rows â€” ready for future use)
+-- 19. game_config_balancing_rules (currently 0 rows — ready for future use)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS game_config_balancing_rules (
   id TEXT PRIMARY KEY,
@@ -775,41 +775,41 @@ END $$;
 -- ============================================================================
 --
 -- TABLES (19):
---   game_config_buildings          â€” 20 columns, PK: id (text)
---   game_config_resources          â€” 9 columns, PK: id (text)
---   game_config_production_recipes â€” 6 columns, PK: id (text), FKs: buildings, resources
---   game_config_production_chains  â€” 5 columns, PK: id (text), FKs: buildings, resources
---   game_config_research           â€” 13 columns, PK: id (text)
---   game_config_automation         â€” 9 columns, PK: id (text)
---   game_config_workers            â€” 9 columns, PK: id (text)
---   game_config_transport          â€” 10 columns, PK: id (text)
---   game_config_market             â€” 8 columns, PK: resource_id (text), FK: resources
---   game_config_prestige_bonuses   â€” 8 columns, PK: id (text)
---   game_config_rank_thresholds    â€” 4 columns, PK: rank (smallint)
---   game_config_quest_definitions  â€” 14 columns, PK: id (text)
---   game_config_daily_rewards      â€” 6 columns, PK: day (smallint)
---   game_config_event_templates    â€” 10 columns, PK: id (text)
---   game_config_seasonal_events    â€” 13 columns, PK: id (text)
---   game_config_mega_projects      â€” 10 columns, PK: id (text)
---   game_config_game               â€” 44 columns, PK: id (text), default 'global'
---   game_config_weather            â€” 10 columns, PK: id (text)
---   game_config_balancing_rules    â€” 11 columns, PK: id (text)
+--   game_config_buildings          — 20 columns, PK: id (text)
+--   game_config_resources          — 9 columns, PK: id (text)
+--   game_config_production_recipes — 6 columns, PK: id (text), FKs: buildings, resources
+--   game_config_production_chains  — 5 columns, PK: id (text), FKs: buildings, resources
+--   game_config_research           — 13 columns, PK: id (text)
+--   game_config_automation         — 9 columns, PK: id (text)
+--   game_config_workers            — 9 columns, PK: id (text)
+--   game_config_transport          — 10 columns, PK: id (text)
+--   game_config_market             — 8 columns, PK: resource_id (text), FK: resources
+--   game_config_prestige_bonuses   — 8 columns, PK: id (text)
+--   game_config_rank_thresholds    — 4 columns, PK: rank (smallint)
+--   game_config_quest_definitions  — 14 columns, PK: id (text)
+--   game_config_daily_rewards      — 6 columns, PK: day (smallint)
+--   game_config_event_templates    — 10 columns, PK: id (text)
+--   game_config_seasonal_events    — 13 columns, PK: id (text)
+--   game_config_mega_projects      — 10 columns, PK: id (text)
+--   game_config_game               — 44 columns, PK: id (text), default 'global'
+--   game_config_weather            — 10 columns, PK: id (text)
+--   game_config_balancing_rules    — 11 columns, PK: id (text)
 --
 -- INDEXES: Created for sort_order, category, tier, and frequently queried columns
 --
 -- RLS POLICIES:
 --   - Service role: full access (USING auth.role() = 'service_role')
---   - Public: read-only (USING true) â€” game configs are public data
+--   - Public: read-only (USING true) — game configs are public data
 --
 -- TRIGGERS:
 --   - Auto-update updated_at on row change for 15 tables
 --
 -- FOREIGN KEYS:
---   - production_recipes.building_id â†’ buildings.id
---   - production_recipes.resource_id â†’ resources.id
---   - production_chains.upstream_building â†’ buildings.id
---   - production_chains.downstream_building â†’ buildings.id
---   - production_chains.resource_id â†’ resources.id
---   - market.resource_id â†’ resources.id
+--   - production_recipes.building_id → buildings.id
+--   - production_recipes.resource_id → resources.id
+--   - production_chains.upstream_building → buildings.id
+--   - production_chains.downstream_building → buildings.id
+--   - production_chains.resource_id → resources.id
+--   - market.resource_id → resources.id
 --
 -- ============================================================================
