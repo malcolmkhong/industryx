@@ -60,7 +60,8 @@ const KNOWN_WRITERS: KnownWriter[] = [
     blockMatcher: /game_tick:\s*gameTick[\s\S]*?full_state:\s*asFullState/,
   },
   {
-    file: "src/app/api/game/state/offline-progress/route.ts",
+    // The route delegates its CAS write to the shared settlement module.
+    file: "src/lib/game/actions/server/shared/offlineProgressSettlement.ts",
     label: "/api/game/state/offline-progress persist patch",
     blockMatcher: /\.\.\.denormalizedFields[\s\S]*?game_tick:\s*newGameTick/,
   },

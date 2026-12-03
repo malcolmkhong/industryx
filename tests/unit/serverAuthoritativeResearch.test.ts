@@ -558,3 +558,57 @@ describe("validateRemoveResearchFromQueueAction (server-authoritative)", () => {
     expect(result.correctedState?.researchPoints).toBe(100);
   });
 });
+
+describe("research queue vs direct start: no double charge", () => {
+  it("rejects starting a research that is already queued (paid at queue time)", () => {
+    const config = makeConfig([makeResearch({ id: "auto_1", cost: 100 })]);
+    const state = makeState({ researchPoints: 400, researchQueue: ["auto_1"] });
+    const result = validateResearchAction("auto_1", state, config);
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain("already queued");
+    expect(result.correctedState).toBeUndefined();
+  });
+
+  it("queue → start is rejected; remove (refund) → start charges exactly once", () => {
+    const config = makeConfig([makeResearch({ id: "auto_1", cost: 100 })]);
+    let state = makeState({ researchPoints: 500 });
+
+    const queued = validateAddResearchToQueueAction("auto_1", state, config);
+    expect(queued.valid).toBe(true);
+    state = { ...state, ...queued.correctedState };
+    expect(state.researchPoints).toBe(400);
+
+    expect(validateResearchAction("auto_1", state, config).valid).toBe(false);
+
+    const removed = validateRemoveResearchFromQueueAction("auto_1", state, config);
+    expect(removed.valid).toBe(true);
+    state = { ...state, ...removed.correctedState };
+    expect(state.researchPoints).toBe(500);
+
+    const started = validateResearchAction("auto_1", state, config);
+    expect(started.valid).toBe(true);
+    expect(started.correctedState?.researchPoints).toBe(400); // charged once total
+  });
+
+  it("still allows starting a different research while others are queued", () => {
+    const config = makeConfig([
+      makeResearch({ id: "auto_1", cost: 100 }),
+      makeResearch({ id: "auto_2", cost: 100 }),
+    ]);
+    const state = makeState({ researchPoints: 400, researchQueue: ["auto_2"] });
+    const result = validateResearchAction("auto_1", state, config);
+    expect(result.valid).toBe(true);
+    expect(result.correctedState?.researchQueue ?? ["auto_2"]).toEqual(["auto_2"]);
+  });
+
+  it("start → queue the same research is rejected (already active)", () => {
+    const config = makeConfig([makeResearch({ id: "auto_1", cost: 100 })]);
+    let state = makeState({ researchPoints: 500 });
+    const started = validateResearchAction("auto_1", state, config);
+    expect(started.valid).toBe(true);
+    state = { ...state, ...started.correctedState };
+    const queued = validateAddResearchToQueueAction("auto_1", state, config);
+    expect(queued.valid).toBe(false);
+    expect(queued.error).toContain("already active");
+  });
+});

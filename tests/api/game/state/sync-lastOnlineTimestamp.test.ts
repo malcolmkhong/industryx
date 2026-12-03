@@ -84,7 +84,7 @@ vi.mock("@/lib/auth/rateLimiter", () => ({
 }));
 
 vi.mock("@/lib/auth/admin", () => ({
-  isAdminUserId: vi.fn(() => false),
+  isAdminUserDb: vi.fn(async () => false),
 }));
 
 vi.mock("@/lib/auth/serverTime", () => ({
@@ -98,6 +98,7 @@ vi.mock("@/lib/auth/gameStateValidator", () => ({
     violations: [],
     checksum: "test-checksum",
   })),
+  generateChecksum: vi.fn(() => "test-checksum"),
   extractValidatedSaveFields: vi.fn((state) => ({
     money: Number(state.money) || 0,
     totalMoneyEarned: Number(state.totalMoneyEarned) || 0,
@@ -234,6 +235,7 @@ describe("FIX 9 — sync route server-stamps lastOnlineTimestamp", () => {
 
     const req = makeRequest({
       userId: "user-1",
+      clientStateVersion: 0,
       gameState: {
         money: 1000,
         totalMoneyEarned: 5000,
@@ -269,6 +271,7 @@ describe("FIX 9 — sync route server-stamps lastOnlineTimestamp", () => {
     // No lastOnlineTimestamp at all in the client payload.
     const req = makeRequest({
       userId: "user-1",
+      clientStateVersion: 0,
       gameState: {
         money: 1000,
         totalMoneyEarned: 0,
@@ -297,6 +300,7 @@ describe("FIX 9 — sync route server-stamps lastOnlineTimestamp", () => {
 
     const req = makeRequest({
       userId: "user-1",
+      clientStateVersion: 0,
       gameState: {
         money: 1000,
         totalMoneyEarned: 0,

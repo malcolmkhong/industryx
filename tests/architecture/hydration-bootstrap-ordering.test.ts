@@ -9,11 +9,10 @@
  * Concerns verified here:
  *   1. AuthOrchestrator uses a requestVersion counter; only the latest
  *      in-flight response applies state.
- *   2. useLiveServerTick skips polling while lastSyncAt is undefined
- *      (hydration incomplete).
- *   3. useLiveServerTick skips polling within LIVE_TICK_INTERVAL_MS of
- *      lastSyncAt (just-saved guard) so a just-applied bootstrap is
- *      not overwritten by an in-flight tick.
+ *   2. useLiveServerTick does not start until the store is hydrated.
+ *   3. Out-of-order server responses are dropped by the store ordering
+ *      guard (applyServerState), and the first live tick waits one
+ *      interval after bootstrap.
  *   4. The orchestrator's clear_previous_user_state effect runs BEFORE
  *      applyServerState on auth_user_changed.
  *   5. initialServerStateLoader.client.ts is the only cache that
@@ -36,6 +35,10 @@ const STATE = readFileSync(
 );
 const LIVE_TICK = readFileSync(
   join(ROOT, "src/lib/hooks/page/useLiveServerTick.ts"),
+  "utf8",
+);
+const STORE = readFileSync(
+  join(ROOT, "src/lib/game/state/store.ts"),
   "utf8",
 );
 const HYDRATE = readFileSync(
@@ -129,12 +132,19 @@ describe("hydration-bootstrap ordering — state machine purity", () => {
 });
 
 describe("hydration-bootstrap ordering — live-tick gate", () => {
-  it("useLiveServerTick skips when lastSyncAt is undefined (hydration incomplete)", () => {
-    expect(LIVE_TICK).toMatch(/if\s*\(\s*!lastSyncAt\s*\)/);
+  it("useLiveServerTick does not start before bootstrap hydrated the store", () => {
+    // Time audit T2: gate on the store hydration flag. The old gate on
+    // CloudSyncService.lastSyncAt never opened after a refresh.
+    expect(LIVE_TICK).toMatch(/if\s*\(\s*!hydrated\s*\)\s*return\s+undefined/);
   });
 
-  it("useLiveServerTick skips within LIVE_TICK_INTERVAL_MS of lastSyncAt (just-saved)", () => {
-    expect(LIVE_TICK).toMatch(/msSinceSync\s*<\s*LIVE_TICK_INTERVAL_MS/);
+  it("useLiveServerTick waits one interval before the first poll (just-bootstrapped state)", () => {
+    expect(LIVE_TICK).toMatch(/scheduleNext\(LIVE_TICK_INTERVAL_MS\);\s*\n\s*\n?\s*return\s*\(\)\s*=>/);
+  });
+
+  it("late live-tick responses go through the store ordering guard", () => {
+    // Time audit T11: applyServerState drops states older than the applied one.
+    expect(STORE).toMatch(/decideServerStateOrder\(/);
   });
 
   it("useLiveServerTick re-entry guard prevents two concurrent POSTs", () => {

@@ -76,7 +76,7 @@ beforeEach(() => {
 describe("validateSellAction (server-authoritative)", () => {
   it("returns valid + correctedState for affordable sell", () => {
     const state = makeState({ money: 10_000 });
-    const result = validateSellAction("iron", 100, state);
+    const result = validateSellAction("iron", 100, state, state.market);
 
     expect(result.valid).toBe(true);
     expect(result.correctedState).toBeDefined();
@@ -94,7 +94,7 @@ describe("validateSellAction (server-authoritative)", () => {
       money: 0,
       market: [makeMarket({ resource: "iron" as never, currentPrice: 200 })],
     });
-    const result = validateSellAction("iron", 10, state);
+    const result = validateSellAction("iron", 10, state, state.market);
 
     expect(result.valid).toBe(true);
     // Server-authoritative: revenue uses server-configured price.
@@ -118,7 +118,7 @@ describe("validateSellAction (server-authoritative)", () => {
     const state = makeState({
       resources: { iron: 50 } as Record<string, number>, // need 100, have 50
     });
-    const result = validateSellAction("iron", 100, state);
+    const result = validateSellAction("iron", 100, state, state.market);
 
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Not enough iron");
@@ -126,37 +126,62 @@ describe("validateSellAction (server-authoritative)", () => {
   });
 
   it("rejects when resource not in market", () => {
-    const state = makeState({
-      market: [], // empty market
-    });
-    const result = validateSellAction("iron", 100, state);
+    const state = makeState();
+    const result = validateSellAction("iron", 100, state, [
+      { resource: "copper", currentPrice: 50 },
+    ]);
 
     expect(result.valid).toBe(false);
     expect(result.error).toContain("No market found");
+  });
+
+  it("fails closed when the live market is unavailable (empty/missing)", () => {
+    const state = makeState();
+    for (const live of [[], null, undefined]) {
+      const result = validateSellAction("iron", 100, state, live);
+      expect(result.valid).toBe(false);
+      expect(result.error).toContain("Market pricing unavailable");
+      expect(result.correctedState).toBeUndefined();
+    }
+  });
+
+  it("prices from the live market, not the stale saved state.market", () => {
+    // Saved snapshot says 100; live (event-adjusted) quote says 40.
+    const state = makeState({ money: 0 });
+    const live = validateSellAction("iron", 10, state, [
+      { resource: "iron", currentPrice: 40 },
+    ]);
+    const stale = validateSellAction("iron", 10, state, state.market);
+    expect(live.valid).toBe(true);
+    expect(stale.valid).toBe(true);
+    const liveMoney = live.correctedState?.money ?? 0;
+    const staleMoney = stale.correctedState?.money ?? 0;
+    expect(liveMoney).toBeGreaterThan(0);
+    expect(liveMoney / staleMoney).toBeCloseTo(0.4, 10);
   });
 
   it("rejects when market price is invalid (NaN/Infinity/zero)", () => {
     const state1 = makeState({
       market: [makeMarket({ resource: "iron" as never, currentPrice: NaN })],
     });
-    expect(validateSellAction("iron", 100, state1).valid).toBe(false);
+    expect(validateSellAction("iron", 100, state1, state1.market).valid).toBe(false);
 
     const state2 = makeState({
       market: [
         makeMarket({ resource: "iron" as never, currentPrice: Infinity }),
       ],
     });
-    expect(validateSellAction("iron", 100, state2).valid).toBe(false);
+    expect(validateSellAction("iron", 100, state2, state2.market).valid).toBe(false);
 
     const state3 = makeState({
       market: [makeMarket({ resource: "iron" as never, currentPrice: 0 })],
     });
-    expect(validateSellAction("iron", 100, state3).valid).toBe(false);
+    expect(validateSellAction("iron", 100, state3, state3.market).valid).toBe(false);
   });
 
   it("rejects missing resource", () => {
     const state = makeState();
-    const result = validateSellAction("", 100, state);
+    const result = validateSellAction("", 100, state, state.market);
 
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Missing resource");
@@ -164,9 +189,9 @@ describe("validateSellAction (server-authoritative)", () => {
 
   it("rejects invalid amount (zero, negative, non-integer)", () => {
     const state = makeState();
-    expect(validateSellAction("iron", 0, state).valid).toBe(false);
-    expect(validateSellAction("iron", -10, state).valid).toBe(false);
-    expect(validateSellAction("iron", 10.5, state).valid).toBe(false);
+    expect(validateSellAction("iron", 0, state, state.market).valid).toBe(false);
+    expect(validateSellAction("iron", -10, state, state.market).valid).toBe(false);
+    expect(validateSellAction("iron", 10.5, state, state.market).valid).toBe(false);
   });
 
   it("increments stats.totalResourcesSold[resource]", () => {
@@ -186,7 +211,7 @@ describe("validateSellAction (server-authoritative)", () => {
       playTime: 0,
     };
 
-    const result = validateSellAction("iron", 100, state);
+    const result = validateSellAction("iron", 100, state, state.market);
 
     expect(result.valid).toBe(true);
     const stats = result.correctedState?.stats as {
@@ -205,7 +230,7 @@ describe("validateSellAction (server-authoritative)", () => {
     });
     // We can't easily force multiplier to 0, so we test that the basic
     // case: totalMoneyEarned changes exactly by sellRevenue (no extra).
-    const result = validateSellAction("iron", 100, state);
+    const result = validateSellAction("iron", 100, state, state.market);
     expect(result.valid).toBe(true);
     const earnedDelta =
       (result.correctedState?.totalMoneyEarned ?? 1000) - 1000;
@@ -217,7 +242,7 @@ describe("validateSellAction (server-authoritative)", () => {
     const state = makeState({
       resources: { iron: 500, copper: 100, gold: 50 } as Record<string, number>,
     });
-    const result = validateSellAction("iron", 100, state);
+    const result = validateSellAction("iron", 100, state, state.market);
 
     const resources = result.correctedState?.resources as Record<
       string,

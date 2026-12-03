@@ -63,20 +63,12 @@ describe("V-043 — explicit column lists in production tick routes", () => {
       },
     );
 
-    it("game_config_game selects only the 3 tick constants", () => {
-      const required = [
-        "tick_interval_ms",
-        "max_offline_ticks",
-        "min_offline_ms",
-      ];
-      const re = /from\(["']game_config_game["']\)[\s\S]*?\.select\(\s*"([\s\S]*?)"/;
-      const match = src.match(re);
-      expect(match, "game_config_game select() block").toBeTruthy();
-      const columns = (match?.[1] ?? "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      expect(columns.sort()).toEqual([...required].sort());
+    // Item 9 (2026-12-03): the route no longer hand-builds its own reduced
+    // config. It loads engine config + tick tunables through the loader
+    // shared with the action / live-tick path, so both settle identically.
+    it("loads config through the shared tick settlement loader, not its own queries", () => {
+      expect(src).toContain("loadTickSettlementContext(");
+      expect(src).not.toMatch(/from\(["']game_config_/);
     });
   });
 

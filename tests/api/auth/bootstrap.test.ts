@@ -416,6 +416,7 @@ describe("POST /api/auth/bootstrap", () => {
       userId?: string;
       isNewUser?: boolean;
       needsStateLoad?: boolean;
+      stateVersion?: number | null;
       gameState?: {
         money?: number;
         totalMoneyEarned?: number;
@@ -424,6 +425,9 @@ describe("POST /api/auth/bootstrap", () => {
         quests?: unknown[];
       };
     }>(res);
+    // The row's state_version ships with the state: the client's first
+    // cloud save uses it as CAS base without an extra GET.
+    expect(body.stateVersion).toBe(2);
     expect(body.source).toBe("deviceId");
     expect(body.userId).toBe("returning-guest");
     expect(body.isNewUser).toBe(false);

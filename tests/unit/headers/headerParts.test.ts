@@ -139,7 +139,7 @@ describe("Phase 2 — DesktopHeader uses the extracted components", () => {
     // The world-clock wiring is enforced by DesktopHeaderClock.test.ts.
     // This cross-check pins the call shape inside the header file.
     expect(HEADER).toMatch(
-      /formatWorldClock\s*\(\s*displayTick\s*,\s*worldClock\s*\)/,
+      /formatWorldClock\s*\(\s*worldUtcMs\s*,\s*worldClock\s*\)/,
     );
   });
 });

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/db/game/serverGameState", () => ({
   saveServerGameStateOptimistic: vi.fn(),
+  loadServerGameStateForAction: vi.fn(),
 }));
 
 vi.mock("@/lib/db/game/serverGameStatePayload", () => ({
@@ -12,7 +13,10 @@ vi.mock("@/lib/db/game/serverGameStatePayload", () => ({
   stripUIFields: vi.fn((state: Record<string, unknown>) => state),
 }));
 
-import { saveServerGameStateOptimistic } from "@/lib/db/game/serverGameState";
+import {
+  loadServerGameStateForAction,
+  saveServerGameStateOptimistic,
+} from "@/lib/db/game/serverGameState";
 import type { ServerGameStateForAction } from "@/lib/db/game/serverGameState";
 import { persistCorrectedActionState } from "@/lib/game/actions/server/shared/correctedStatePersistence";
 import type { ResourceType } from "@/lib/game/shared/types/resources";
@@ -109,5 +113,60 @@ describe("persistCorrectedActionState", () => {
         state_version: 4,
       }),
     );
+  });
+
+  it("returns the post-write stateVersion", async () => {
+    (saveServerGameStateOptimistic as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ...baseServerState,
+      state_version: 4,
+    });
+    const result = await persistCorrectedActionState({
+      action: "build",
+      actionHistory: [],
+      activeServerState: baseServerState,
+      requestId: "request-2",
+      result: { valid: true, correctedState: { money: 1500 } },
+      userId: "user-1",
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.stateVersion).toBe(4);
+  });
+
+  it("T11: a lost CAS race is a retryable 409 with the current stateVersion", async () => {
+    (saveServerGameStateOptimistic as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    (loadServerGameStateForAction as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ...baseServerState,
+      state_version: 5,
+    });
+    const result = await persistCorrectedActionState({
+      action: "build",
+      actionHistory: [],
+      activeServerState: baseServerState,
+      requestId: "request-3",
+      result: { valid: true, correctedState: { money: 1500 } },
+      userId: "user-1",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.response.status).toBe(409);
+    const body = (await result.response.json()) as { code: string; stateVersion: number };
+    expect(body).toMatchObject({ code: "STATE_VERSION_CONFLICT", stateVersion: 5 });
+  });
+
+  it("T11: a write failure without a version change stays a fail-closed 503", async () => {
+    (saveServerGameStateOptimistic as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    (loadServerGameStateForAction as ReturnType<typeof vi.fn>).mockResolvedValueOnce(baseServerState);
+    const result = await persistCorrectedActionState({
+      action: "build",
+      actionHistory: [],
+      activeServerState: baseServerState,
+      requestId: "request-4",
+      result: { valid: true, correctedState: { money: 1500 } },
+      userId: "user-1",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.response.status).toBe(503);
   });
 });

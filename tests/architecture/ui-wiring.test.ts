@@ -41,6 +41,9 @@ describe("approved UI wiring", () => {
       // a duplicated copy.
       const consumers = [
         ["src/components/game/headers/parts/HeaderNewsTicker.tsx"],
+        // MobileNewsTicker.tsx was deleted by the header UI fix plan
+        // (docs/HEADER_UI_PLAN.md, P1-6): the mobile header no longer
+        // renders a news row, so the part had no consumers.
       ];
       for (const [file] of consumers) {
         const source = readSource(file);

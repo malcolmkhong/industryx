@@ -24,7 +24,17 @@
  *     the previous silent-zero bug cannot reappear.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The route requires the cron bearer secret and judges projection
+// staleness against the DB clock (now_iso); fixtures sit inside the window.
+const CRON_SECRET = "test-v032-secret";
+const DB_NOW = "2026-07-15T00:05:00.000Z";
+const cronRequest = () =>
+  new Request("http://localhost/api/market/supply/aggregate", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${CRON_SECRET}` },
+  });
 
 vi.mock("@/lib/db/access", () => ({
   // BUG-077: canonical boundary names mirror the legacy alias.
@@ -52,6 +62,7 @@ type FakeRow = {
 function makeMockClient(rows: FakeRow[]) {
   return {
     rpc: vi.fn(async (name: string, _args: Record<string, unknown>) => {
+      if (name === "now_iso") return { data: DB_NOW, error: null };
       // The cron calls upsert_supply_demand(resource, prod, cons, n).
       // Capture the call name; we don't need to return anything.
       return { data: null, error: null, name };
@@ -88,12 +99,21 @@ async function runCronWith(
     mockClient,
   );
 
-  return { res: await POST(), mockClient };
+  return { res: await POST(cronRequest()), mockClient };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("CRON_SECRET", CRON_SECRET);
 });
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+/** upsert_supply_demand calls only (the route also calls now_iso). */
+function upsertArgs(rpc: ReturnType<typeof vi.fn>) {
+  return rpc.mock.calls.filter((c) => c[0] === "upsert_supply_demand").map((c) => c[1]);
+}
 
 describe("POST /api/market/supply/aggregate — V-032 / PR-BP-2", () => {
   it("aggregates non-zero production from rows with populated market_supply", async () => {
@@ -131,7 +151,7 @@ describe("POST /api/market/supply/aggregate — V-032 / PR-BP-2", () => {
     // The aggregate cron must call upsert_supply_demand for each resource
     // with the summed production, consumption, and player count.
     const rpc = mockClient.rpc as ReturnType<typeof vi.fn>;
-    const calls = rpc.mock.calls.map((c) => c[1]);
+    const calls = upsertArgs(rpc);
 
     // iron: production=17, consumption=8+1.5=9.5, player_count=2
     expect(calls).toEqual(
@@ -144,17 +164,95 @@ describe("POST /api/market/supply/aggregate — V-032 / PR-BP-2", () => {
         }),
       ]),
     );
-    // copper: production=5.1, consumption=0.2, player_count=1
+    // copper: production=5.1 (player 1), consumption=0.2 (player 2, a
+    // consumer-only player) → both players count: player_count=2.
     expect(calls).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           p_resource: "copper",
           p_production: 5.1,
           p_consumption: 0.2,
-          p_player_count: 1,
+          p_player_count: 2,
         }),
       ]),
     );
+  });
+
+  it("counts a consumer-only player even when another player produces the resource", async () => {
+    const page: { rows: FakeRow[]; hasMore: boolean } = {
+      rows: [
+        {
+          full_state: {},
+          market_supply: {
+            production: { steel: 10 },
+            actualConsumption: {},
+            updatedAt: "2026-07-15T00:00:00.000Z",
+          },
+        },
+        {
+          full_state: {},
+          market_supply: {
+            production: {},
+            actualConsumption: { steel: 3 },
+            updatedAt: "2026-07-15T00:00:00.000Z",
+          },
+        },
+        {
+          // Producer AND consumer of the same resource counts once.
+          full_state: {},
+          market_supply: {
+            production: { steel: 1 },
+            actualConsumption: { steel: 1 },
+            updatedAt: "2026-07-15T00:00:00.000Z",
+          },
+        },
+      ],
+      hasMore: false,
+    };
+
+    const { res, mockClient } = await runCronWith([page]);
+    expect(res.status).toBe(200);
+    expect(upsertArgs(mockClient.rpc as ReturnType<typeof vi.fn>)).toEqual([
+      expect.objectContaining({
+        p_resource: "steel",
+        p_production: 11,
+        p_consumption: 4,
+        p_player_count: 3,
+      }),
+    ]);
+  });
+
+  it("does not report success when an upsert fails", async () => {
+    const page: { rows: FakeRow[]; hasMore: boolean } = {
+      rows: [
+        {
+          full_state: {},
+          market_supply: {
+            production: { iron: 5, copper: 2 },
+            actualConsumption: {},
+            updatedAt: "2026-07-15T00:00:00.000Z",
+          },
+        },
+      ],
+      hasMore: false,
+    };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { getDbClient } = await import("@/lib/db/access");
+    (pageServerGameStateFullState as ReturnType<typeof vi.fn>).mockResolvedValue(page);
+    const failingClient = {
+      rpc: vi.fn(async (name: string, args: Record<string, unknown>) => {
+        if (name === "now_iso") return { data: DB_NOW, error: null };
+        return args.p_resource === "copper"
+          ? { data: null, error: { message: "boom" } }
+          : { data: null, error: null };
+      }),
+    };
+    (getDbClient as ReturnType<typeof vi.fn>).mockReturnValue(failingClient);
+
+    const res = await POST(cronRequest());
+    const body = await res.json();
+    expect(res.status).toBe(500);
+    expect(body).toMatchObject({ success: false, code: "SUPPLY_WRITE_FAILED", resourcesAggregated: 1, resourcesFailed: 1 });
   });
 
   it("skips rows where market_supply is the empty stub", async () => {
@@ -184,7 +282,7 @@ describe("POST /api/market/supply/aggregate — V-032 / PR-BP-2", () => {
     // No resources aggregated — totals are all zero, the upserts are
     // never invoked because the per-resource set is empty.
     expect(body.resourcesAggregated).toBe(0);
-    expect((mockClient.rpc as ReturnType<typeof vi.fn>).mock.calls).toEqual([]);
+    expect(upsertArgs(mockClient.rpc as ReturnType<typeof vi.fn>)).toEqual([]);
   });
 
   it("does NOT read full_state.productionSnapshot (Phase 13 invariant)", async () => {
@@ -219,7 +317,7 @@ describe("POST /api/market/supply/aggregate — V-032 / PR-BP-2", () => {
     expect(res.status).toBe(200);
     expect(body.resourcesAggregated).toBe(0);
     // The leaked stale 999 must NOT drive an RPC call.
-    expect((mockClient.rpc as ReturnType<typeof vi.fn>).mock.calls).toEqual([]);
+    expect(upsertArgs(mockClient.rpc as ReturnType<typeof vi.fn>)).toEqual([]);
   });
 
   it("paginates through multiple pages", async () => {
@@ -230,7 +328,7 @@ describe("POST /api/market/supply/aggregate — V-032 / PR-BP-2", () => {
           market_supply: {
             production: { iron: 5 },
             actualConsumption: {},
-            updatedAt: "t1",
+            updatedAt: "2026-07-15T00:00:00.000Z",
           },
         },
       ],
@@ -243,7 +341,7 @@ describe("POST /api/market/supply/aggregate — V-032 / PR-BP-2", () => {
           market_supply: {
             production: { iron: 3 },
             actualConsumption: {},
-            updatedAt: "t2",
+            updatedAt: "2026-07-15T00:00:02.000Z",
           },
         },
         {
@@ -251,7 +349,7 @@ describe("POST /api/market/supply/aggregate — V-032 / PR-BP-2", () => {
           market_supply: {
             production: { copper: 2 },
             actualConsumption: {},
-            updatedAt: "t2",
+            updatedAt: "2026-07-15T00:00:02.000Z",
           },
         },
       ],

@@ -92,11 +92,8 @@ describe("GET /api/auth/session/me", () => {
     vi.doUnmock("@/lib/supabase/server");
   });
 
-  it("returns isAdmin=true when user is in ADMIN_UIDS", async () => {
-    process.env.ADMIN_UIDS = "user-1,admin-user-2";
-    const req = buildRequest({ url: "/api/auth/session/me" });
-    vi.resetModules();
-    vi.doMock("@/lib/db/access", () => {
+  function mockClientWithAdminRows(adminRows: Array<{ user_id: string }> | null) {
+    return () => {
       const client: any = {
         auth: {
           getUser: vi.fn().mockResolvedValue({
@@ -112,21 +109,58 @@ describe("GET /api/auth/session/me", () => {
             error: null,
           }),
         },
+        from: vi.fn(() => ({
+          select: vi.fn(async () =>
+            adminRows === null
+              ? { data: null, error: { message: "admin_users unavailable" } }
+              : { data: adminRows, error: null },
+          ),
+        })),
       };
       return {
         createServiceRoleClient: () => client,
+        getDbClient: () => client,
         createClient: async () => client,
         isServiceRoleConfigured: () => true,
         isSupabaseConfigured: () => true,
       };
-    });
+    };
+  }
+
+  it("returns isAdmin=true when the user is in the admin_users table", async () => {
+    const req = buildRequest({ url: "/api/auth/session/me" });
+    vi.resetModules();
+    vi.doMock("@/lib/db/access", mockClientWithAdminRows([{ user_id: "user-1" }]));
     const fresh = await import("@/app/api/auth/session/me/route");
     const res = await fresh.GET(req);
     expect(res.status).toBe(200);
     const body = await readJson<any>(res);
     expect(body.user.isAdmin).toBe(true);
-    delete process.env.ADMIN_UIDS;
-    vi.doUnmock("@/lib/supabase/server");
+  });
+
+  it("ADMIN_UIDS env var no longer grants admin (admin_users only)", async () => {
+    vi.stubEnv("ADMIN_UIDS", "user-1,admin-user-2");
+    const req = buildRequest({ url: "/api/auth/session/me" });
+    vi.resetModules();
+    vi.doMock("@/lib/db/access", mockClientWithAdminRows([]));
+    const fresh = await import("@/app/api/auth/session/me/route");
+    const res = await fresh.GET(req);
+    const body = await readJson<any>(res);
+    expect(body.user.isAdmin).toBe(false);
+    vi.unstubAllEnvs();
+  });
+
+  it("fails closed (isAdmin=false) when admin_users cannot be read, even with ADMIN_UIDS set", async () => {
+    vi.stubEnv("ADMIN_UIDS", "user-1");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const req = buildRequest({ url: "/api/auth/session/me" });
+    vi.resetModules();
+    vi.doMock("@/lib/db/access", mockClientWithAdminRows(null));
+    const fresh = await import("@/app/api/auth/session/me/route");
+    const res = await fresh.GET(req);
+    const body = await readJson<any>(res);
+    expect(body.user.isAdmin).toBe(false);
+    vi.unstubAllEnvs();
   });
 
   it("returns 500 on unexpected error", async () => {

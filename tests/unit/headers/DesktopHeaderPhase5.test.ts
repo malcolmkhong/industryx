@@ -98,8 +98,18 @@ describe("Phase 5 — extracted subcomponents (forward-looking)", () => {
     it("renders a NEWS region with aria-live", () => {
       expect(src).toMatch(/aria-live=["']polite["']/);
     });
-    it("uses the characterful welcome message", () => {
-      expect(src).toMatch(/Welcome to IndustriaX/);
+    // 2026-12-03: the ticker became a floating pill shown only when there
+    // is relevant news (user request). The static welcome copy was removed.
+    it("hides itself when there is no relevant news (no placeholder copy)", () => {
+      expect(src).toMatch(/headlines\.length\s*===\s*0[^\n]*return null/);
+      expect(src).not.toMatch(/Welcome to IndustriaX/);
+    });
+    it("floats below the header instead of adding a header row", () => {
+      expect(src).toMatch(/absolute top-full/);
+      expect(src).toMatch(/rounded-full/);
+    });
+    it("honours reduced motion (no scrolling strip)", () => {
+      expect(src).toMatch(/useReducedMotion\(\)/);
     });
   });
 
@@ -317,7 +327,7 @@ describe("Phase 5 — DesktopHeader uses the extracted components (forward-looki
 
   it("world clock wiring intact (Phase 4-ship)", () => {
     expect(HEADER).toMatch(
-      /formatWorldClock\s*\(\s*displayTick\s*,\s*worldClock\s*\)/,
+      /formatWorldClock\s*\(\s*worldUtcMs\s*,\s*worldClock\s*\)/,
     );
   });
 

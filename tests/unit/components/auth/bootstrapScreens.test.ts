@@ -175,9 +175,18 @@ describe("PR 5A: BootstrapConflictScreen", () => {
 
   it("renders distinct copy blocks per reason", () => {
     expect(src).toMatch(/Device already in use/);
-    expect(src).toMatch(/Account progress conflict/);
+    expect(src).toMatch(/Choose which progress to keep/);
     expect(src).toMatch(/device binding/i);
-    expect(src).toMatch(/auto-merge/i);
+    // The losing save is archived, never silently dropped.
+    expect(src).toMatch(/archived, not deleted/i);
+  });
+
+  it("offers both explicit progress choices with a summary of each side", () => {
+    expect(src).toMatch(/onKeepGuestProgress/);
+    expect(src).toMatch(/Use this device&apos;s progress/);
+    expect(src).toMatch(/Keep my account/);
+    expect(src).toMatch(/authProgress/);
+    expect(src).toMatch(/guestProgress/);
   });
 
   it("exposes survivingUserId + archivedGuestId for ACCOUNT_PROGRESS_CONFLICT", () => {
@@ -192,8 +201,8 @@ describe("PR 5A: BootstrapConflictScreen", () => {
   });
 
   it("renders a resolve CTA wired to onResolve", () => {
-    expect(src).toMatch(/onClick=\{onResolve\}/);
-    expect(src).toMatch(/Continue with my account/);
+    expect(src).toMatch(/onClick=\{\(\) => onResolve\(\)\}/);
+    expect(src).toMatch(/Keep my account/);
     expect(src).toMatch(/Switch account/);
   });
 

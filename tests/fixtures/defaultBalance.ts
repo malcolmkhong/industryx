@@ -72,6 +72,14 @@ export const DEFAULT_TEST_BALANCE: GameBalanceConfig = {
     fuelEfficiencyUpgradeCoeff: 0.25,
     speedUpgradeCoeff: 0.2,
   },
+  droneFleet: {
+    purchaseCostPerOwned: 2000,
+    maxFleetSize: 20,
+    maxUpgradeLevel: 5,
+    speedUpgradeCostPerLevel: 500,
+    capacityUpgradeCostPerLevel: 800,
+    fuelEfficiencyUpgradeCostPerLevel: 600,
+  },
   storage: {
     upgradeCostExponent: 1.5,
     upgradeCapacityRatio: 0.5,

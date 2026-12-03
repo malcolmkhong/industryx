@@ -179,6 +179,10 @@ function makeBaseState(): ServerGameData {
     resources: { iron: 0, ironPlate: 0 } as Record<string, number>,
     resourceCapacity: { iron: 100, ironPlate: 100 } as Record<string, number>,
     megaProjects: [] as ServerGameData["megaProjects"],
+    // T13: runServerTicks validates payout state; interval far beyond the test horizon so no payout is due.
+    payoutConfig: { basePayoutInterval: 1_000_000, lastPayoutTick: 0, totalPayoutsReceived: 0, autoCollect: true },
+    pendingPayout: 0,
+    payoutHistory: [],
     powerGrid: {
       totalProduction: 0,
       totalConsumption: 0,

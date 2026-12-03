@@ -63,7 +63,8 @@ const OFFLINE_ROUTE = join(SRC, "app", "api", "game", "state", "offline-progress
 const PERSISTENCE_WRITERS = [
   join(SRC, "lib", "db", "game", "serverGameState.ts"),
   join(SRC, "app", "api", "game", "state", "sync", "route.ts"),
-  join(SRC, "app", "api", "auth", "guest", "migrate", "route.ts"),
+  // /api/auth/guest/migrate was removed (2026-12-03); guest → account
+  // merge now runs inside the bootstrap RPCs.
 ];
 
 function readSource(p: string): string {
@@ -161,7 +162,7 @@ describe("Phase 13 — ServerGameData vs UISessionState split", () => {
       );
     });
 
-    it("all three persistence writers call stripUIFields before writing full_state", () => {
+    it("all persistence writers call stripUIFields before writing full_state", () => {
       for (const path of PERSISTENCE_WRITERS) {
         const content = readSource(path);
         expect(content).toMatch(/stripUIFields\s*\(/);

@@ -14,7 +14,8 @@ vi.mock('@/lib/auth/admin', () => ({
   verifyAdmin: vi.fn().mockResolvedValue({ admin: { id: 'admin-1', email: 'admin@test.com' } }),
   withSecurityHeaders: (res: Response) => res,
 }));
-vi.mock('@/lib/auth/admin-helpers', () => ({
+vi.mock('@/lib/auth/admin-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/auth/admin-helpers')>()),
   getAdminRole: vi.fn().mockResolvedValue('admin'),
   canWrite: vi.fn((role: string) => role === 'admin' || role === 'super_admin'),
   logAdminAction: vi.fn(),

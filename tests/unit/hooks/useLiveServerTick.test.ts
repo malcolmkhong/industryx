@@ -9,9 +9,11 @@
  *   - duplicate-subscription prevention across re-renders
  *   - in-flight dedup (inFlightRef)
  *   - stale-response handling (cancelled flag)
- *   - behavior during auth transitions (user/deviceId/lastSyncAt deps)
+ *   - behavior during auth transitions (user/deviceId/hydrated deps)
  *   - backoff / 429 handling
- *   - leader election via BroadcastChannel
+ *   - leader lease via BroadcastChannel (liveTick/tickLeaderLease.ts,
+ *     behaviour covered in tickLeaderLease.test.ts)
+ *   - AFK gating on user input with a monotonic clock (time audit T12)
  *
  * Mirrors tests/unit/hooks/usePerSecondTick.test.ts: source-level static
  * analysis (no @testing-library/react in this repo). Every invariant here
@@ -28,6 +30,14 @@ const SRC_PATH = join(
   "src/lib/hooks/page/useLiveServerTick.ts",
 );
 const SRC = readFileSync(SRC_PATH, "utf8");
+const LEASE = readFileSync(
+  join(process.cwd(), "src/lib/hooks/page/liveTick/tickLeaderLease.ts"),
+  "utf8",
+);
+const ACTIVITY = readFileSync(
+  join(process.cwd(), "src/lib/hooks/page/liveTick/userActivityMonitor.ts"),
+  "utf8",
+);
 
 // Strip comments for noisy-pattern checks so doc strings don't trip them.
 const stripped = SRC.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
@@ -56,12 +66,9 @@ describe("useLiveServerTick — timer / channel cleanup (no leaks)", () => {
     expect(SRC).toMatch(/clearTimeout\s*\(/);
   });
 
-  it("closes the BroadcastChannel on cleanup", () => {
-    expect(SRC).toMatch(/leaderChannel\.close\s*\(\s*\)/);
-  });
-
-  it("removes the focus listener on cleanup", () => {
-    expect(SRC).toMatch(/removeEventListener\s*\(\s*["']focus["']/);
+  it("stops the leader lease and the activity monitor on cleanup", () => {
+    expect(SRC).toMatch(/lease\.stop\s*\(\s*\)/);
+    expect(SRC).toMatch(/activity\.stop\s*\(\s*\)/);
   });
 
   it("uses a cancelled flag to abort late ticks after unmount", () => {
@@ -83,10 +90,11 @@ describe("useLiveServerTick — duplicate-subscription prevention", () => {
   });
 
   it("reschedules via scheduleNext, never via setInterval — no double-fire on re-render", () => {
-    // The useEffect dependency list must include all three reactive values
-    // so the interval is torn down + rebuilt on user/deviceId/lastSyncAt
-    // change, NOT stacked on top of an existing timer.
-    expect(SRC).toMatch(/\},\s*\[deviceId,\s*userId,\s*lastSyncAt\]\)/);
+    // The loop restarts only on identity / hydration changes — NOT on
+    // every cloud save (lastSyncAt), which used to reset backoff and the
+    // leader claim (time audit T12).
+    expect(SRC).toMatch(/\},\s*\[deviceId,\s*userId,\s*hydrated\]\)/);
+    expect(stripped).not.toMatch(/lastSyncAt/);
   });
 });
 
@@ -95,8 +103,9 @@ describe("useLiveServerTick — auth transitions", () => {
     expect(SRC).toMatch(/const\s*\{\s*user,\s*deviceId\s*\}\s*=\s*useAuth\(\)/);
   });
 
-  it("reads lastSyncAt from useCloudSync() so AFK gating reacts to fresh saves", () => {
-    expect(SRC).toMatch(/const\s*\{\s*lastSyncAt\s*\}\s*=\s*useCloudSync\(\)/);
+  it("reads the store hydration flag with a narrow selector (T2 gate)", () => {
+    expect(SRC).toMatch(/useGameStore\(\(s\)\s*=>\s*s\.hydrated\)/);
+    expect(stripped).not.toMatch(/useCloudSync/);
   });
 
   it("falls back to orchestrator snapshot + persistent device id when AuthProvider is silent", () => {
@@ -115,37 +124,28 @@ describe("useLiveServerTick — visibility + hydration gating", () => {
     expect(SRC).toMatch(/document\.visibilityState\s*[!=]==?\s*["']visible["']/);
   });
 
-  it("skips while lastSyncAt is undefined (hydration incomplete)", () => {
-    // The hook must NOT apply state until the cloud sync service has
-    // bumped lastSyncAt — otherwise a stale tick could overwrite
-    // freshly-bootstrapped state.
-    expect(SRC).toMatch(/if\s*\(\s*!lastSyncAt\s*\)/);
+  it("does not start before the store is hydrated by bootstrap", () => {
+    expect(SRC).toMatch(/if\s*\(\s*!hydrated\s*\)\s*return\s+undefined/);
   });
 
-  it("skips while the user just saved (lastSyncAt within LIVE_TICK_INTERVAL_MS)", () => {
-    expect(SRC).toMatch(/msSinceSync\s*<\s*LIVE_TICK_INTERVAL_MS/);
-  });
-
-  it("skips while the user is AFK (>5 min since lastSyncAt)", () => {
-    expect(SRC).toMatch(/msSinceSync\s*>\s*AFK_THRESHOLD_MS/);
+  it("skips while the user is AFK, measured from user input", () => {
+    expect(SRC).toMatch(/activity\.idleMs\(\)\s*>\s*AFK_THRESHOLD_MS/);
+    expect(SRC).toMatch(/startUserActivityMonitor\(\)/);
   });
 });
 
 describe("useLiveServerTick — leader election (multi-tab dedup)", () => {
-  it("uses a BroadcastChannel named industryx-tick-leader", () => {
-    expect(SRC).toMatch(/new\s+BroadcastChannel\s*\(\s*["']industryx-tick-leader["']/);
+  it("uses the heartbeat lease on the industryx-tick-leader channel", () => {
+    expect(SRC).toMatch(/startTickLeaderLease\(/);
+    expect(LEASE).toMatch(/TICK_LEADER_CHANNEL\s*=\s*["']industryx-tick-leader["']/);
   });
 
   it("only the leader polls — non-leaders reschedule without fetching", () => {
-    expect(SRC).toMatch(/if\s*\(\s*!\s*isLeader\s*\)/);
-  });
-
-  it("re-elects on window focus so the visible tab takes over polling", () => {
-    expect(SRC).toMatch(/window\.addEventListener\s*\(\s*["']focus["']/);
+    expect(SRC).toMatch(/if\s*\(\s*!lease\.isLeader\(\)\s*\)/);
   });
 
   it("guards BroadcastChannel setup with `typeof !== 'undefined'` for SSR", () => {
-    expect(SRC).toMatch(/typeof\s+BroadcastChannel\s*[!=]==?\s*["']undefined["']/);
+    expect(LEASE).toMatch(/typeof\s+BroadcastChannel\s*[!=]==?\s*["']undefined["']/);
   });
 });
 
@@ -165,6 +165,15 @@ describe("useLiveServerTick — backoff + stale-response handling", () => {
   it("caps backoff at LIVE_TICK_BACKOFF_MAX_MS (160s)", () => {
     expect(SRC).toMatch(/LIVE_TICK_BACKOFF_MAX_MS/);
     expect(SRC).toMatch(/160_000/);
+  });
+
+  it("retries a 409 elapsed-tick conflict soon, without exponential backoff", () => {
+    expect(SRC).toMatch(/status\s*===\s*409/);
+    expect(SRC).toMatch(/LIVE_TICK_CONFLICT_RETRY_MS/);
+  });
+
+  it("drops a response that arrives after unmount / identity change", () => {
+    expect(SRC).toMatch(/!cancelled\s*&&/);
   });
 
   it("resets failure streak on successful 200 response", () => {
@@ -199,11 +208,10 @@ describe("useLiveServerTick — client-clock independence", () => {
     expect(stripped).not.toMatch(/new\s+Date\(/);
   });
 
-  it("uses Date.now() only for elapsed-since calculations (acceptable)", () => {
-    // Date.now() is used for msSinceSync and AFK gating. These are
-    // best-effort heuristics on the client, not authoritative timing,
-    // so Date.now() is acceptable here. The hook must NOT, however,
-    // call new Date() — that would produce a Date object for state.
-    expect(stripped).toMatch(/Date\.now\(\)/);
+  it("does not use the wall clock for gating (time audit T12)", () => {
+    // AFK and lease timing use performance.now() inside the helpers;
+    // wall-clock jumps must not stop or freeze polling.
+    expect(stripped).not.toMatch(/Date\.now\(\)/);
+    expect(ACTIVITY).toMatch(/performance\.now\(\)/);
   });
 });

@@ -21,14 +21,24 @@ describe("server tick architecture", () => {
       "src/lib/game/actions/server/shared/denormalizedStatePatch.ts",
     );
     const offlineRoute = readSource("src/app/api/game/state/offline-progress/route.ts");
-    const mergeDb = readSource("src/lib/db/shared/merge.ts");
+    const offlineSettlement = readSource(
+      "src/lib/game/actions/server/shared/offlineProgressSettlement.ts",
+    );
+    const applyElapsed = readSource("src/lib/auth/applyElapsedTicks.ts");
 
     expect(heartbeatRoute).not.toMatch(/from\(["']server_game_state["']\)/);
     expect(cloudSaveRoute).not.toMatch(/last_tick_at:\s*serverTimestamp/);
     expect(legacyPlayerRoute).not.toMatch(/last_tick_at:\s*new Date\(\)\.toISOString\(\)/);
 
-    expect(actionPersistence).toContain("last_tick_at: elapsed.serverNow");
-    expect(actionPersistence).toContain("state_version: elapsedStateVersion + 1");
+    // SERVER_TIME_AUDIT T1: the cursor advances by consumed time only
+    // (settlement cursor), never blindly to serverNow.
+    expect(actionPersistence).toContain("last_tick_at: elapsed.nextTickAt");
+    expect(actionPersistence).not.toContain("last_tick_at: elapsed.serverNow");
+    expect(actionPersistence).toContain("state_version: expectedVersion + 1");
+    // One shared tick-math helper for live/action AND offline settlement.
+    expect(applyElapsed).toContain("computeTickSettlement(");
+    expect(offlineSettlement).toContain("computeTickSettlement(");
+    expect(offlineSettlement).toContain("last_tick_at: nextTickAt");
     expect(denormalizedStatePatch).toContain(
       "game_tick: finiteNumberOr(state.gameTick, fallback.game_tick)",
     );
@@ -37,10 +47,8 @@ describe("server tick architecture", () => {
     );
 
     expect(offlineRoute).toContain('rpc("now_iso")');
-    expect(offlineRoute).toContain("last_tick_at: serverNow");
+    expect(offlineRoute).toContain("settleOfflineProgress(");
     expect(offlineRoute).not.toContain("const now = Date.now()");
-
-    expect(mergeDb).toContain("last_tick_at: guestState.last_tick_at");
   });
 
   // Audit 2026-07-15 (BUG-074): every server-authoritative timestamp read
@@ -48,10 +56,9 @@ describe("server tick architecture", () => {
   // Node `new Date()`. These assertions freeze the contract so a future
   // regression cannot reintroduce silent fallback to the Node clock.
   //
-  // Note: the daily-route and identity-link assertions were originally
-  // tied to specific routes that haven't landed yet. They are guarded
-  // by `existsSync` so the test stays green as the codebase evolves; once
-  // those routes exist, the assertions will re-engage automatically.
+  // Note: the daily-route assertion is tied to a route that hasn't landed
+  // yet. It is guarded by `existsSync` so the test stays green as the
+  // codebase evolves; once the route exists, it re-engages automatically.
   it("server time reads go through getServerNowISO helper (audit BUG-074)", () => {
     const { existsSync } = require("node:fs");
     const applyElapsed = readSource("src/lib/auth/applyElapsedTicks.ts");
@@ -78,24 +85,6 @@ describe("server tick architecture", () => {
       expect(dailyRoute).toContain("getCurrentUtcDateISO");
       expect(dailyRoute).toContain("getPreviousUtcDateISO");
       expect(dailyRoute).not.toContain(".toISOString().split('T')[0]");
-    }
-
-    const confirmLinkPath = "src/app/api/auth/identity/confirm-link/route.ts";
-    if (existsSync(join(process.cwd(), confirmLinkPath))) {
-      const confirmLinkRoute = readSource(confirmLinkPath);
-      expect(confirmLinkRoute).toContain("isExpiredIso");
-      expect(confirmLinkRoute).not.toContain(
-        "new Date(op.expires_at) < new Date()",
-      );
-    }
-
-    const linkPath = "src/app/api/auth/identity/link/route.ts";
-    if (existsSync(join(process.cwd(), linkPath))) {
-      const linkRoute = readSource(linkPath);
-      expect(linkRoute).toContain("isValidUntilIso");
-      expect(linkRoute).not.toContain(
-        "new Date(existingOp.expires_at) > new Date()",
-      );
     }
   });
 });

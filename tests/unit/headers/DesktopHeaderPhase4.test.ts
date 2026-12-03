@@ -11,7 +11,7 @@
  * polish pass lands on the consumer side.
  *
  * Tests here are no-ops until the corresponding structural pattern
- * (formatWorldClock with displayTick, StatBadge variants, etc.) is
+ * (formatWorldClock with worldUtcMs, StatBadge variants, etc.) is
  * present in DesktopHeader.tsx.
  */
 
@@ -29,7 +29,7 @@ const HEADER = read("src/components/game/headers/DesktopHeader.tsx");
 describe("Phase 4 — world-clock and stat-badge (forward-looking)", () => {
   it("formatWorldClock is wired (Phase 4 ship)", () => {
     expect(HEADER).toMatch(
-      /formatWorldClock\s*\(\s*displayTick\s*,\s*worldClock\s*\)/,
+      /formatWorldClock\s*\(\s*worldUtcMs\s*,\s*worldClock\s*\)/,
     );
   });
 
@@ -42,7 +42,14 @@ describe("Phase 4 — world-clock and stat-badge (forward-looking)", () => {
       );
     }
     if (!phase2Wired(HEADER)) return;
-    expect(HEADER).toMatch(/text-research/);
-    expect(HEADER).toMatch(/text-premium/);
+    // Once StatBadge is wired the tier color comes from its `variant`
+    // prop (StatBadge maps research → text-research, premium →
+    // text-premium), so the header may carry either the variant or
+    // the raw token.
+    expect(HEADER).toMatch(/text-research|variant="research"/);
+    expect(HEADER).toMatch(/text-premium|variant="premium"/);
+    const STAT_BADGE = read("src/components/game/headers/parts/StatBadge.tsx");
+    expect(STAT_BADGE).toMatch(/research:\s*"text-research"/);
+    expect(STAT_BADGE).toMatch(/premium:\s*"text-premium"/);
   });
 });

@@ -115,7 +115,7 @@ describe("Unified game-config cache (Redis-backed)", () => {
     expect(kv.set).toHaveBeenCalled();
     const call = (kv.set as ReturnType<typeof vi.fn>).mock.calls[0];
     // call[0] is the key, call[1] is the value, call[2] is the options
-    expect(call[0]).toBe("cache:game-config:v1");
+    expect(call[0]).toBe("cache:game-config:v2");
     expect(call[2]).toEqual({ ex: 60 * 60 });
     // The value is a JSON string of the FetchConfigResult
     expect(() => JSON.parse(call[1])).not.toThrow();
@@ -126,14 +126,14 @@ describe("Unified game-config cache (Redis-backed)", () => {
     // read. The read should return the pre-warmed value, not
     // re-build from the DB.
     fakeStore.set(
-      "cache:game-config:v1",
+      "cache:game-config:v2",
       JSON.stringify(SAMPLE_RESULT),
     );
     // Reset mocks so we can count the next read.
     (kv.get as ReturnType<typeof vi.fn>).mockClear();
     const result = await getCachedGameConfig();
     expect(result).not.toBeNull();
-    expect(kv.get).toHaveBeenCalledWith("cache:game-config:v1");
+    expect(kv.get).toHaveBeenCalledWith("cache:game-config:v2");
   });
 
   it("invalidateGameConfigCache calls kv.del", async () => {
@@ -143,7 +143,7 @@ describe("Unified game-config cache (Redis-backed)", () => {
     invalidateGameConfigCache();
     // Allow the void-promise to settle.
     await new Promise((r) => setTimeout(r, 10));
-    expect(kv.del).toHaveBeenCalledWith("cache:game-config:v1");
+    expect(kv.del).toHaveBeenCalledWith("cache:game-config:v2");
   });
 
   it("falls through to null when Redis is down (R-2: cache is read-only)", async () => {

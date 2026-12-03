@@ -4,8 +4,7 @@
  * PR-BP-4a regression guard (2026-07-15):
  *   `loadLockState` and `hasServerGameState` were removed because they
  *   had no callers. Lock enforcement is now done inline at the gate
- *   points (link-route uses `loadServerGameStateForPreview` + manual
- *   `is_locked` check; trade-history uses `getUserGuestStatus`).
+ *   points (trade-history uses `getUserGuestStatus`).
  *   Duplicate-row guard is the `server_game_state.user_id` PRIMARY KEY.
  *
  *   This test pins the current state: the two symbols MUST NOT be

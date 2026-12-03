@@ -38,9 +38,9 @@ const FULL_STATE_WRITERS = [
   join(SRC, "lib", "db", "game", "serverGameState.ts"),
   join(SRC, "lib", "game", "actions", "server", "shared", "elapsedTickPersistence.ts"),
   join(SRC, "lib", "game", "actions", "server", "shared", "correctedStatePersistence.ts"),
-  join(SRC, "app", "api", "game", "state", "offline-progress", "route.ts"),
+  // offline-progress route delegates its CAS write to this module.
+  join(SRC, "lib", "game", "actions", "server", "shared", "offlineProgressSettlement.ts"),
   join(SRC, "app", "api", "game", "state", "sync", "route.ts"),
-  join(SRC, "app", "api", "auth", "guest", "migrate", "route.ts"),
   join(SRC, "app", "api", "market", "trades", "execute", "route.ts"),
 ] as const;
 

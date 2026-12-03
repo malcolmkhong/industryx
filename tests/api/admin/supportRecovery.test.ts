@@ -15,7 +15,8 @@ vi.mock("@/lib/auth/admin", () => ({
 vi.mock("@/lib/auth/admin-route-guards", () => ({
   requireAdminWrite: vi.fn().mockResolvedValue(null),
 }));
-vi.mock("@/lib/auth/admin-helpers", () => ({
+vi.mock("@/lib/auth/admin-helpers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/admin-helpers")>()),
   logAdminAction: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@/lib/db/shared/supportTickets", () => ({

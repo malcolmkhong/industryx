@@ -235,6 +235,14 @@ vi.mock("@/lib/game/actions/client/actionValidator", () => ({
           resources: baseResources,
           resourceCapacity: baseStorage,
           storageUpgradeLevels: baseStorageLevels,
+          ...(action === "set_payout_auto_collect"
+            ? {
+                payoutConfig: {
+                  ...state.payoutConfig,
+                  autoCollect: payload.autoCollect,
+                },
+              }
+            : {}),
           // Echo through any other payload fields the action might read.
           ...payload,
         },
@@ -722,9 +730,9 @@ describe("Module: services/notificationService", () => {
 
 describe("Module: services/payoutService", () => {
   beforeEach(resetStore);
-  it("toggleAutoCollect flips", () => {
+  it("toggleAutoCollect flips (server-confirmed set_payout_auto_collect)", async () => {
     const before = getStore().payoutConfig.autoCollect;
-    getStore().toggleAutoCollect();
+    await getStore().toggleAutoCollect();
     expect(getStore().payoutConfig.autoCollect).toBe(!before);
   });
   it("collectPayout collects pending", async () => {
@@ -1078,10 +1086,12 @@ describe("Module: services/contractService", () => {
 
 describe("Module: services/droneService", () => {
   beforeEach(resetStore);
-  it("buyDrone adds when enough money", () => {
+  it("buyDrone never adds a drone client-side without a server confirmation", async () => {
+    // buy_drone is server-authoritative (SEC-001); the success path that
+    // applies the server's fleet is covered by economyActionsClientWiring.
     const n = getStore().drones.fleet.length;
-    getStore().buyDrone();
-    expect(getStore().drones.fleet.length).toBe(n + 1);
+    await getStore().buyDrone();
+    expect(getStore().drones.fleet.length).toBe(n);
   });
   it("buyDrone rejected without money", () => {
     // buyDrone scales cost by fleet length, so the first drone is

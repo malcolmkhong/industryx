@@ -214,9 +214,13 @@ describe("UI safety: action files still wire all Phase 6 actions", () => {
       join(SRC_DIR, "lib/game/state/store-actions/drones/dronesActions.ts"),
       "utf8",
     );
-    expect(src).toMatch(
-      /sendDrone[\s\S]*validateActionWithServer\(\s*["']start_drone_mission["']/,
-    );
+    // All drone economy actions go through one helper that delegates to
+    // validateActionWithServer (buy/upgrade/collect are server-authoritative).
+    expect(src).toMatch(/function validateWithServer[\s\S]*m\.validateActionWithServer\(action/);
+    expect(src).toMatch(/sendDrone[\s\S]*validateWithServer\(\s*["']start_drone_mission["']/);
+    expect(src).toMatch(/buyDrone[\s\S]*validateWithServer\(\s*["']buy_drone["']/);
+    expect(src).toMatch(/upgradeDrone[\s\S]*validateWithServer\(\s*["']upgrade_drone["']/);
+    expect(src).toMatch(/collectDrone[\s\S]*validateWithServer\(\s*["']collect_drone["']/);
   });
 
   it("transport.ts: buildTransportLine + upgradeTransportLine call server", async () => {

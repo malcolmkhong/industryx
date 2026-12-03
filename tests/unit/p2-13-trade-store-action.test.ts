@@ -48,27 +48,38 @@ describe("P2-13 — TradingPostPanel routes through store action", () => {
     );
   });
 
-  it("applyTradeResources updates resources and bumps tradesCompleted", () => {
+  it("applyTradeResources applies resources and the server tradesCompleted", () => {
     const store = useGameStore.getState();
-    store.applyTradeResources({
-      iron: 50,
-      money: 0,
-      ironPlate: 0,
-      coal: 0,
-    });
+    store.applyTradeResources(
+      { iron: 50, money: 0, ironPlate: 0, coal: 0 },
+      7,
+    );
 
     const after = useGameStore.getState();
     expect(after.resources.iron).toBe(50);
-    expect(after.stats?.tradesCompleted).toBe(1);
+    expect(after.stats?.tradesCompleted).toBe(7);
 
-    // A second call bumps again.
-    after.applyTradeResources({
-      iron: 60,
-      money: 0,
-      ironPlate: 0,
-      coal: 0,
-    });
+    after.applyTradeResources(
+      { iron: 60, money: 0, ironPlate: 0, coal: 0 },
+      8,
+    );
     expect(useGameStore.getState().resources.iron).toBe(60);
-    expect(useGameStore.getState().stats?.tradesCompleted).toBe(2);
+    expect(useGameStore.getState().stats?.tradesCompleted).toBe(8);
+  });
+
+  it("applyTradeResources never counts locally when the server value is missing or invalid", () => {
+    const store = useGameStore.getState();
+    store.applyTradeResources({ iron: 10, money: 0, ironPlate: 0, coal: 0 }, 3);
+    useGameStore.getState().applyTradeResources({ iron: 11, money: 0, ironPlate: 0, coal: 0 });
+    expect(useGameStore.getState().stats?.tradesCompleted).toBe(3);
+    useGameStore.getState().applyTradeResources({ iron: 12, money: 0, ironPlate: 0, coal: 0 }, Number.NaN);
+    expect(useGameStore.getState().stats?.tradesCompleted).toBe(3);
+    useGameStore.getState().applyTradeResources({ iron: 13, money: 0, ironPlate: 0, coal: 0 }, -1);
+    expect(useGameStore.getState().stats?.tradesCompleted).toBe(3);
+  });
+
+  it("TradingPostPanel passes the server tradesCompleted to the store", () => {
+    const content = readSource("components/game/TradingPostPanel.tsx");
+    expect(content).toMatch(/applyTradeResources\(\s*serverResult\.updatedResources,\s*serverResult\.tradesCompleted/);
   });
 });

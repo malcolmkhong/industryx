@@ -104,6 +104,7 @@ describe("POST /api/game/state/live-tick", () => {
       activeServerState: {
         full_state: { gameTick: 15, resources: { iron: 5 } },
         game_tick: 15,
+        state_version: 2,
       },
       elapsedTicks: 5,
       productionSnapshot: snap,
@@ -151,6 +152,7 @@ describe("POST /api/game/state/live-tick", () => {
       activeServerState: {
         full_state: { gameTick: 15, resources: { iron: 5 } },
         game_tick: 15,
+        state_version: 2,
       },
       elapsedTicks: 5,
       productionSnapshot: snap,
@@ -178,6 +180,7 @@ describe("POST /api/game/state/live-tick", () => {
       activeServerState: {
         full_state: { gameTick: 10, resources: { iron: 0 } },
         game_tick: 10,
+        state_version: 2,
       },
       elapsedTicks: 0,
       productionSnapshot: null,
@@ -205,6 +208,7 @@ describe("POST /api/game/state/live-tick", () => {
       activeServerState: {
         full_state: { gameTick: 20, money: 2100, resources: { iron: 8 } },
         game_tick: 20,
+        state_version: 2,
       },
       elapsedTicks: 10,
       productionSnapshot: stubSnapshot({}),
@@ -249,5 +253,30 @@ describe("POST /api/game/state/live-tick", () => {
     expect(res.status).toBe(401);
     expect(callBootstrapGuest).not.toHaveBeenCalled();
     expect(applyElapsedServerTime).not.toHaveBeenCalled();
+  });
+
+  it("returns the post-settlement stateVersion and never leaks _offlineSettlement", async () => {
+    (applyElapsedServerTime as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      activeServerState: {
+        full_state: {
+          gameTick: 3610,
+          resources: { iron: 0 },
+          _offlineSettlement: { ticksApplied: 3600, elapsedMs: 3_600_000, moneyEarned: 1, resourcesEarned: {}, settledAt: "x" },
+        },
+        game_tick: 3610,
+        state_version: 7,
+      },
+      elapsedTicks: 3600,
+      productionSnapshot: null,
+    });
+
+    const res = await POST(request());
+    const body = await readJson<{ stateVersion: number; newState: Record<string, unknown> }>(res);
+
+    expect(res.status).toBe(200);
+    expect(body.stateVersion).toBe(7);
+    expect(body.newState._offlineSettlement).toBeUndefined();
+    expect(body.newState.gameTick).toBe(3610);
   });
 });

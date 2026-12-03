@@ -248,7 +248,19 @@ describe("AuthOrchestrator (PR4-4A)", () => {
         isNewUser: true,
         needsStateLoad: false,
         gameState: GUEST_GAME_STATE,
+        stateVersion: null,
       });
+      cleanup();
+    });
+
+    it("forwards the bootstrap stateVersion to applyServerState", async () => {
+      const { deps, mocks } = buildDeps({}, { ...READY_GUEST, stateVersion: 42 });
+      orch.attach(deps);
+      const cleanup = await orch.startup();
+      await waitForStatus(orch, "ready");
+      expect(mocks.applyServerState).toHaveBeenCalledWith(
+        expect.objectContaining({ stateVersion: 42 }),
+      );
       cleanup();
     });
 
@@ -473,6 +485,7 @@ describe("AuthOrchestrator (PR4-4A)", () => {
         isNewUser: true,
         needsStateLoad: false,
         gameState: GUEST_GAME_STATE,
+        stateVersion: null,
       });
       // Allow the slow first response to settle — it must not flip
       // the state back.

@@ -15,6 +15,7 @@ vi.mock("@/lib/auth/gameStateValidator", () => ({
 
 vi.mock("@/lib/db/game/serverGameState", () => ({
   saveServerGameStateOptimistic: vi.fn(),
+  loadServerGameStateForAction: vi.fn(),
 }));
 
 vi.mock("@/lib/db/game/serverGameStatePayload", () => ({
@@ -25,7 +26,10 @@ vi.mock("@/lib/db/game/serverGameStatePayload", () => ({
 }));
 
 import { applyElapsedTicks } from "@/lib/auth/applyElapsedTicks";
-import { saveServerGameStateOptimistic } from "@/lib/db/game/serverGameState";
+import {
+  loadServerGameStateForAction,
+  saveServerGameStateOptimistic,
+} from "@/lib/db/game/serverGameState";
 import type { ServerGameStateForAction } from "@/lib/db/game/serverGameState";
 import { applyElapsedServerTime } from "@/lib/game/actions/server/shared/elapsedTickPersistence";
 
@@ -60,6 +64,7 @@ describe("applyElapsedServerTime", () => {
       state: baseState.full_state,
       elapsedTicks: 0,
       serverNow: "2026-07-14T12:00:00.000Z",
+      nextTickAt: "2026-07-14T12:00:00.000Z",
     });
     (saveServerGameStateOptimistic as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       ...baseState,
@@ -138,6 +143,7 @@ describe("applyElapsedServerTime", () => {
       state: postTickState,
       elapsedTicks: 5,
       serverNow: "2026-07-14T12:00:00.000Z",
+      nextTickAt: "2026-07-14T12:00:00.000Z",
       productionSnapshot: postTickSnapshot,
     });
     (saveServerGameStateOptimistic as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
@@ -170,5 +176,112 @@ describe("applyElapsedServerTime", () => {
         last_saved_at: "2026-07-14T12:00:00.000Z",
       }),
     );
+  });
+});
+
+// ─── T1 / T11: cursor carry-over and CAS-loser handling ────────────────
+
+const LAST = "2026-07-14T12:00:00.000Z";
+const ticking = {
+  ...baseState,
+  last_tick_at: LAST,
+  full_state: { ...(baseState.full_state as Record<string, unknown>), gameSpeed: 1, buildings: [] },
+} as unknown as ServerGameStateForAction;
+
+function settled(ticks: number, nextTickAt: string) {
+  return {
+    state: { ...(ticking.full_state as Record<string, unknown>), gameTick: ticks },
+    elapsedTicks: ticks,
+    serverNow: "2026-07-14T12:00:05.900Z",
+    nextTickAt,
+    settlement: null,
+    productionSnapshot: null,
+  };
+}
+
+const mockApply = applyElapsedTicks as ReturnType<typeof vi.fn>;
+const mockSave = saveServerGameStateOptimistic as ReturnType<typeof vi.fn>;
+const mockLoad = loadServerGameStateForAction as ReturnType<typeof vi.fn>;
+
+describe("applyElapsedServerTime — cursor + CAS", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApply.mockReset();
+    mockSave.mockReset();
+    mockLoad.mockReset();
+  });
+
+  it("persists the settlement cursor (remainder carried), not serverNow", async () => {
+    mockApply.mockResolvedValueOnce(settled(5, "2026-07-14T12:00:05.000Z"));
+    mockSave.mockImplementationOnce(async (_u, _v, patch) => ({ ...ticking, ...patch }));
+    const r = await applyElapsedServerTime(ticking, "user-1");
+    expect(r.ok).toBe(true);
+    const patch = mockSave.mock.calls[0][2] as { last_tick_at: string; last_saved_at: string };
+    expect(patch.last_tick_at).toBe("2026-07-14T12:00:05.000Z");
+    expect(patch.last_saved_at).toBe("2026-07-14T12:00:05.900Z");
+  });
+
+  it("CAS loser re-reads and settles only after the winner's cursor (no double apply)", async () => {
+    const winnerRow = {
+      ...ticking,
+      state_version: 2,
+      last_tick_at: "2026-07-14T12:00:05.000Z",
+    } as unknown as ServerGameStateForAction;
+    mockApply
+      .mockResolvedValueOnce(settled(5, "2026-07-14T12:00:05.000Z"))
+      .mockResolvedValueOnce({ ...settled(0, "2026-07-14T12:00:05.000Z"), state: winnerRow.full_state });
+    mockSave.mockResolvedValueOnce(null); // lost the race
+    mockLoad.mockResolvedValueOnce(winnerRow);
+
+    const r = await applyElapsedServerTime(ticking, "user-1");
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    // The retry ran against the winner's cursor/version, applied 0 ticks
+    // and wrote nothing more.
+    expect(mockApply.mock.calls[1][1]).toBe("2026-07-14T12:00:05.000Z");
+    expect(mockSave).toHaveBeenCalledTimes(1);
+    expect(r.elapsedTicks).toBe(0);
+    expect(r.activeServerState.state_version).toBe(2);
+  });
+
+  it("returns a retryable 409 ELAPSED_TICK_CONFLICT when the retry loses again", async () => {
+    mockApply.mockResolvedValue(settled(5, "2026-07-14T12:00:05.000Z"));
+    mockSave.mockResolvedValue(null);
+    mockLoad
+      .mockResolvedValueOnce({ ...ticking, state_version: 2 })
+      .mockResolvedValueOnce({ ...ticking, state_version: 3 });
+
+    const r = await applyElapsedServerTime(ticking, "user-1");
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.response.status).toBe(409);
+    const body = (await r.response.json()) as { code: string; stateVersion: number };
+    expect(body.code).toBe("ELAPSED_TICK_CONFLICT");
+    expect(body.stateVersion).toBe(3);
+    expect(mockSave).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps fail-closed 503 when the write fails without a version change (real DB error)", async () => {
+    mockApply.mockResolvedValueOnce(settled(5, "2026-07-14T12:00:05.000Z"));
+    mockSave.mockResolvedValueOnce(null);
+    mockLoad.mockResolvedValueOnce({ ...ticking, state_version: 1 });
+
+    const r = await applyElapsedServerTime(ticking, "user-1");
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.response.status).toBe(503);
+    const body = (await r.response.json()) as { code: string };
+    expect(body.code).toBe("ELAPSED_TICK_PERSIST_FAILED");
+  });
+
+  it("keeps fail-closed 503 when the re-read itself fails", async () => {
+    mockApply.mockResolvedValueOnce(settled(5, "2026-07-14T12:00:05.000Z"));
+    mockSave.mockRejectedValueOnce(new Error("connection reset"));
+    mockLoad.mockRejectedValueOnce(new Error("connection reset"));
+
+    const r = await applyElapsedServerTime(ticking, "user-1");
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.response.status).toBe(503);
   });
 });

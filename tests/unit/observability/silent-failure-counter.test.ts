@@ -233,6 +233,9 @@ describe("NEW-TEST-045 - 5.6 silent_failure_count", () => {
         efficiency: 1, overload: false, plants: [] },
       weather: { intensity: 0, duration: 0, currentType: "neutral" },
       megaProjects: [],
+      // T13: payout state validated by runServerTicks; never due within this test.
+      payoutConfig: { basePayoutInterval: 1_000_000, lastPayoutTick: 0, totalPayoutsReceived: 0, autoCollect: true },
+      pendingPayout: 0, payoutHistory: [],
     } as unknown as ServerGameData;
     const config = { buildings: {}, workers: [] } as unknown as GameConfig;
     runServerTicks(baseState, 1, config);

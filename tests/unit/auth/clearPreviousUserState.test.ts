@@ -16,7 +16,7 @@
  *
  * Mock strategy: the test mounts a fresh useGameStore (the real
  * one — no vi.mock) and calls the same reset primitive that
- * AuthProvider uses after my C1 fix:
+ * AuthProvider uses (`resetToStubState()` in store.ts), which wraps:
  *
  *     useGameStore.setState(createStubInitialState() as Partial<...>, false)
  *
@@ -25,7 +25,11 @@
  */
 
 import { describe, expect, it, beforeEach } from "vitest";
-import { useGameStore, applyServerState } from "@/lib/game/state/store";
+import {
+  useGameStore,
+  applyServerState,
+  resetToStubState,
+} from "@/lib/game/state/store";
 import {
   setCanonicalInitialState,
   hydrateInitialStateFromServer,
@@ -60,12 +64,7 @@ describe("clearPreviousUserState (audit C1+C2)", () => {
     //    the SERVER_FIELDS with stub values while keeping action
     //    methods attached. This is the same primitive AuthProvider
     //    now uses after the C1 audit fix.
-    useGameStore.setState(
-      createStubInitialState() as Partial<
-        ReturnType<typeof useGameStore.getState>
-      >,
-      false,
-    );
+    resetToStubState();
 
     // 3. Verify the previous user's data is gone.
     const after = useGameStore.getState();

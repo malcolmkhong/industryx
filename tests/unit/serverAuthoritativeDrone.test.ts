@@ -10,7 +10,7 @@ import {
   validateStartDroneMissionAction,
   validateCollectDroneAction,
 } from "@/lib/game/production/engine/serverEngine.server";
-import type { GameState, Drone } from "@/lib/game/shared/types/types";
+import type { GameState, Drone, DroneMission } from "@/lib/game/shared/types/types";
 
 function makeDrone(o?: Partial<Drone>): Drone {
   return {
@@ -64,7 +64,28 @@ function withPayload(
   return { ...s, ...p } as Partial<GameState>;
 }
 
-// PLACEHOLDER_MARKER
+// T4: validators take a server-derived mission catalog; build a fixture
+// catalog containing every mission id used by these tests.
+const CATALOG_IDS = ["drone-mission-ironMine-factoryT1", "drone-mission-x-y", "x"];
+
+function catalog(
+  fuelCost = 50,
+  baseTicks = 60,
+  reward: DroneMission["reward"] = { money: 0 },
+): DroneMission[] {
+  return CATALOG_IDS.map((id) => ({
+    id,
+    fromBuilding: "A",
+    toBuilding: "B",
+    reward,
+    fuelCost,
+    baseTicks,
+  }));
+}
+
+function rewardCatalog(reward: DroneMission["reward"]): DroneMission[] {
+  return catalog(50, 60, reward);
+}
 
 function makeCompleteBalance(): GameBalanceConfig {
   return structuredClone(balanceFixture) as unknown as GameBalanceConfig;
@@ -81,7 +102,8 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     const result = validateStartDroneMissionAction(
       "drone-mission-ironMine-factoryT1",
       "drone-1",
-      withPayload(state, { _missionFuelCost: 50, _missionBaseTicks: 60 }),
+      state,
+      catalog(50, 60),
     );
     expect(result.valid).toBe(true);
     expect(result.correctedState).toBeDefined();
@@ -98,7 +120,8 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     const result = validateStartDroneMissionAction(
       "drone-mission-ironMine-factoryT1",
       "",
-      withPayload(state, { _missionFuelCost: 50, _missionBaseTicks: 60 }),
+      state,
+      catalog(50, 60),
     );
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Missing droneId");
@@ -109,7 +132,8 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     const result = validateStartDroneMissionAction(
       "",
       "drone-1",
-      withPayload(state, { _missionFuelCost: 50, _missionBaseTicks: 60 }),
+      state,
+      catalog(50, 60),
     );
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Missing missionId");
@@ -120,7 +144,8 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     const result = validateStartDroneMissionAction(
       "drone-mission-ironMine-factoryT1",
       "nonexistent",
-      withPayload(state, { _missionFuelCost: 50, _missionBaseTicks: 60 }),
+      state,
+      catalog(50, 60),
     );
     expect(result.valid).toBe(false);
     expect(result.error).toContain("not found");
@@ -137,7 +162,8 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     const result = validateStartDroneMissionAction(
       "drone-mission-x-y",
       "drone-1",
-      withPayload(state, { _missionFuelCost: 50, _missionBaseTicks: 60 }),
+      state,
+      catalog(50, 60),
     );
     expect(result.valid).toBe(false);
     expect(result.error).toContain("not idle");
@@ -148,7 +174,8 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     const result = validateStartDroneMissionAction(
       "rogue",
       "drone-1",
-      withPayload(state, { _missionFuelCost: 50, _missionBaseTicks: 60 }),
+      state,
+      catalog(50, 60),
     );
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Invalid missionId format");
@@ -159,7 +186,8 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     const result = validateStartDroneMissionAction(
       "drone-mission-x-y",
       "drone-1",
-      withPayload(state, { _missionFuelCost: 1000, _missionBaseTicks: 60 }),
+      state,
+      catalog(1000, 60),
     );
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Not enough money");
@@ -170,27 +198,25 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
       "drone-mission-x-y",
       "drone-1",
       withPayload(makeState({ money: 100_000 }), {
-        _missionFuelCost: 100,
-        _missionBaseTicks: 60,
         drones: {
           fleet: [makeDrone({ fuelEfficiencyLevel: 1 })],
           completedMissions: 0,
           totalEarned: 0,
         },
       }),
+      catalog(100, 60),
     );
     const r5 = validateStartDroneMissionAction(
       "drone-mission-x-y",
       "drone-2",
       withPayload(makeState({ money: 100_000 }), {
-        _missionFuelCost: 100,
-        _missionBaseTicks: 60,
         drones: {
           fleet: [makeDrone({ id: "drone-2", fuelEfficiencyLevel: 5 })],
           completedMissions: 0,
           totalEarned: 0,
         },
       }),
+      catalog(100, 60),
     );
     expect(r1.valid && r5.valid).toBe(true);
     const fuelL1 = 100_000 - (r1.correctedState?.money ?? 100_000);
@@ -203,27 +229,25 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
       "drone-mission-x-y",
       "drone-1",
       withPayload(makeState({ gameTick: 0, money: 100_000 }), {
-        _missionFuelCost: 50,
-        _missionBaseTicks: 600,
         drones: {
           fleet: [makeDrone({ speedLevel: 1 })],
           completedMissions: 0,
           totalEarned: 0,
         },
       }),
+      catalog(50, 600),
     );
     const r5 = validateStartDroneMissionAction(
       "drone-mission-x-y",
       "drone-2",
       withPayload(makeState({ gameTick: 0, money: 100_000 }), {
-        _missionFuelCost: 50,
-        _missionBaseTicks: 600,
         drones: {
           fleet: [makeDrone({ id: "drone-2", speedLevel: 5 })],
           completedMissions: 0,
           totalEarned: 0,
         },
       }),
+      catalog(50, 600),
     );
     expect(r1.valid && r5.valid).toBe(true);
     const fleet1 = (r1.correctedState?.drones as { fleet: Drone[] }).fleet;
@@ -239,14 +263,13 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
       "drone-mission-x-y",
       "drone-1",
       withPayload(state, {
-        _missionFuelCost: 50,
-        _missionBaseTicks: 1,
         drones: {
           fleet: [makeDrone({ speedLevel: 5 })],
           completedMissions: 0,
           totalEarned: 0,
         },
       }),
+      catalog(50, 1),
     );
     expect(result.valid).toBe(true);
     const fleet = (result.correctedState?.drones as { fleet: Drone[] }).fleet;
@@ -265,7 +288,8 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     const result = validateStartDroneMissionAction(
       "drone-mission-x-y",
       "drone-1",
-      withPayload(state, { _missionFuelCost: 50, _missionBaseTicks: 60 }),
+      state,
+      catalog(50, 60),
     );
     expect(result.valid).toBe(true);
     const drones = result.correctedState?.drones as {
@@ -276,15 +300,43 @@ describe("validateStartDroneMissionAction (server-authoritative)", () => {
     expect(drones.totalEarned).toBe(12345);
   });
 
-  it("missing _missionFuelCost defaults to 0 fuel", () => {
+  it("zero-fuel server mission costs nothing", () => {
     const state = makeState({ money: 1 });
     const result = validateStartDroneMissionAction(
       "drone-mission-x-y",
       "drone-1",
-      withPayload(state, { _missionBaseTicks: 60 }),
+      state,
+      catalog(0, 60),
     );
     expect(result.valid).toBe(true);
     expect(result.correctedState?.money).toBe(1);
+  });
+
+  it("T4: rejects a mission id that is not in the server catalog", () => {
+    const result = validateStartDroneMissionAction(
+      "drone-mission-forged-route",
+      "drone-1",
+      makeState(),
+      catalog(50, 60),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain("Unknown drone mission");
+  });
+
+  it("T4: ignores client-smuggled _mission* fields in state", () => {
+    const result = validateStartDroneMissionAction(
+      "drone-mission-x-y",
+      "drone-1",
+      withPayload(makeState({ money: 100_000, gameTick: 0 }), {
+        _missionFuelCost: 0,
+        _missionBaseTicks: 1,
+      }),
+      catalog(50, 600),
+    );
+    expect(result.valid).toBe(true);
+    expect(result.correctedState?.money).toBe(100_000 - 50);
+    const fleet = (result.correctedState?.drones as { fleet: Drone[] }).fleet;
+    expect(fleet[0].missionEndTick).toBe(600);
   });
 });
 
@@ -311,10 +363,8 @@ describe("validateCollectDroneAction (server-authoritative)", () => {
     });
     const result = validateCollectDroneAction(
       "drone-1",
-      withPayload(state, {
-        _missionRewardMoney: 500,
-        _missionRewardResearchPoints: 25,
-      }),
+      state,
+      rewardCatalog({ money: 500, researchPoints: 25 }),
     );
     expect(result.valid).toBe(true);
     expect(result.correctedState?.money).toBe(1500);
@@ -333,19 +383,19 @@ describe("validateCollectDroneAction (server-authoritative)", () => {
   });
 
   it("rejects missing droneId", () => {
-    const result = validateCollectDroneAction("", makeState());
+    const result = validateCollectDroneAction("", makeState(), catalog());
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Missing droneId");
   });
 
   it("rejects when drone not found", () => {
-    const result = validateCollectDroneAction("nonexistent", makeState());
+    const result = validateCollectDroneAction("nonexistent", makeState(), catalog());
     expect(result.valid).toBe(false);
     expect(result.error).toContain("not found");
   });
 
   it("rejects when drone is idle (nothing to collect)", () => {
-    const result = validateCollectDroneAction("drone-1", makeState());
+    const result = validateCollectDroneAction("drone-1", makeState(), catalog());
     expect(result.valid).toBe(false);
     expect(result.error).toContain("not delivering");
   });
@@ -365,7 +415,7 @@ describe("validateCollectDroneAction (server-authoritative)", () => {
         totalEarned: 0,
       },
     });
-    const result = validateCollectDroneAction("drone-1", state);
+    const result = validateCollectDroneAction("drone-1", state, catalog());
     expect(result.valid).toBe(false);
     expect(result.error).toContain("not yet complete");
   });
@@ -388,7 +438,8 @@ describe("validateCollectDroneAction (server-authoritative)", () => {
     });
     const result = validateCollectDroneAction(
       "drone-1",
-      withPayload(state, { _missionRewardMoney: 50 }),
+      state,
+      rewardCatalog({ money: 50 }),
     );
     expect(result.valid).toBe(true);
   });
@@ -413,9 +464,8 @@ describe("validateCollectDroneAction (server-authoritative)", () => {
     });
     const result = validateCollectDroneAction(
       "drone-1",
-      withPayload(state, {
-        _missionRewardResources: [{ resource: "iron", amount: 100 }],
-      }),
+      state,
+      rewardCatalog({ money: 0, resources: [{ resource: "iron", amount: 100 }] }),
     );
     expect(result.valid).toBe(true);
     const resources = result.correctedState?.resources as Record<
@@ -443,10 +493,11 @@ describe("validateCollectDroneAction (server-authoritative)", () => {
     });
     const result = validateCollectDroneAction(
       "drone-1",
-      withPayload(state, {
-        _missionRewardMoney: Number.NaN,
-        _missionRewardResearchPoints: -5,
-        _missionRewardResources: [{ resource: "iron", amount: Number.NaN }],
+      state,
+      rewardCatalog({
+        money: Number.NaN,
+        researchPoints: -5,
+        resources: [{ resource: "iron", amount: Number.NaN }],
       }),
     );
     expect(result.valid).toBe(true);
@@ -479,7 +530,8 @@ describe("validateCollectDroneAction (server-authoritative)", () => {
     });
     const result = validateCollectDroneAction(
       "a",
-      withPayload(state, { _missionRewardMoney: 50 }),
+      state,
+      rewardCatalog({ money: 50 }),
     );
     expect(result.valid).toBe(true);
     const fleet = (result.correctedState?.drones as { fleet: Drone[] }).fleet;

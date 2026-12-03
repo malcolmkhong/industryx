@@ -101,6 +101,25 @@ describe("GET /api/auth/callback", () => {
     expect(redirect).toContain("/?auth=error");
   });
 
+  it.each([
+    ["@evil.com", "userinfo trick"],
+    ["//evil.com/path", "protocol-relative"],
+    ["/\\evil.com", "backslash"],
+    ["https://evil.com", "absolute URL"],
+    ["game", "relative path"],
+  ])("never redirects off-origin: next=%s (%s)", async (next) => {
+    const req = buildRequest({
+      method: "GET",
+      url: `/api/auth/callback?code=abc123&next=${encodeURIComponent(next)}`,
+    });
+    const res = await GET(req);
+    expect([302, 307]).toContain(res.status);
+    const location = new URL(res.headers.get("location") ?? "");
+    const origin = new URL(req.url).origin;
+    expect(location.origin).toBe(origin);
+    expect(location.pathname).toBe("/");
+  });
+
   it("forwards Supabase session cookies on the success redirect (BUG-090)", async () => {
     // The Next.js 16 App-Router cookies() store is read-only inside a
     // GET route handler. The handler must therefore collect the

@@ -81,6 +81,23 @@ const SCOPE: ScopeFile[] = [
       "usePerSecondTick — display-only hook; must not depend on client clock.",
   },
   {
+    file: "src/lib/hooks/page/worldClock/useHeaderClock.ts",
+    allowAny: false,
+    label:
+      "useHeaderClock — header clock uses performance.now() + server samples, never the device wall clock.",
+  },
+  {
+    file: "src/lib/hooks/page/worldClock/headerClockMath.ts",
+    allowAny: false,
+    label: "headerClockMath — pure header clock math; no clock reads at all.",
+  },
+  {
+    file: "src/lib/hooks/page/worldClock/serverClockStore.ts",
+    allowAny: false,
+    label:
+      "serverClockStore — anchors server UTC samples to the monotonic clock.",
+  },
+  {
     file: "src/components/game/EventPanel.tsx",
     allowAny: false,
     label: "EventPanel — derives remaining from server gameTick.",
@@ -147,10 +164,10 @@ describe("Phase 9 — client-clock discipline", () => {
 });
 
 describe("Phase 9 — worldClock is the only canonical anchor", () => {
-  it("DesktopHeader uses formatWorldClock with worldClock + displayTick", () => {
+  it("DesktopHeader uses formatWorldClock with worldClock + server-anchored worldUtcMs", () => {
     const src = read("src/components/game/headers/DesktopHeader.tsx");
     expect(src).toMatch(
-      /formatWorldClock\s*\(\s*displayTick\s*,\s*worldClock\s*\)/,
+      /formatWorldClock\s*\(\s*worldUtcMs\s*,\s*worldClock\s*\)/,
     );
   });
 

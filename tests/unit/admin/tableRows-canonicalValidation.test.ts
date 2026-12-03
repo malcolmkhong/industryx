@@ -51,14 +51,15 @@ vi.mock("@/lib/db/infra/initialState.server", () => ({
 vi.mock("@/lib/auth/admin", () => ({
   verifyAdmin: vi.fn(async () => ({ admin: { id: "admin-1" } })),
   withSecurityHeaders: <T>(r: T) => r,
-  isAdminUserId: vi.fn(() => false),
+  isAdminUserDb: vi.fn(async () => false),
 }));
 
 vi.mock("@/lib/auth/admin-route-guards", () => ({
   requireAdminWrite: vi.fn(async () => null),
 }));
 
-vi.mock("@/lib/auth/admin-helpers", () => ({
+vi.mock("@/lib/auth/admin-helpers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/admin-helpers")>()),
   logAdminAction: vi.fn(async () => undefined),
 }));
 

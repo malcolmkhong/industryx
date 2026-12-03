@@ -39,73 +39,89 @@ describe("Phase 3 — responsive layout", () => {
     return hiddenXl >= 6;
   }
 
-  it("hides active-events block below xl", () => {
-    if (!phase3Wrapped()) return;
-    const eventsWrapper = HEADER.match(
-      /activeEvents\.length > 0 && \(\s*<div className="hidden xl:flex[^"]*">/,
-    );
-    expect(eventsWrapper).not.toBeNull();
-  });
+  // Updated for docs/HEADER_UI_PLAN.md (user-approved 2026-12-02,
+  // step 4: P1-1 / P1-5 / P2-2 / P2-3). The approved layout differs
+  // from the original Phase 3 spec on purpose:
+  //   - Event chips stay visible at every desktop width (they are
+  //     time-critical); weather, Live/Local, online count, the logo
+  //     subtitle, "tick N" and the 2nd separator are xl-only.
+  //   - The wrench "Tools menu" is removed; Reload Config lives only in
+  //     the always-visible "⋯" menu (aria-label "More header actions")
+  //     together with Live/Local, online count and Load from Cloud.
+  //   - The auto-save "Saved" indicator is merged into the save-status
+  //     control and is visible at every width (only flashes text).
 
-  it("hides weather HoverCard below xl", () => {
+  it("keeps active-event chips visible at every desktop width", () => {
     if (!phase3Wrapped()) return;
+    // The global market event chip and the factory event chips share one
+    // container that collapses only when empty (`empty:hidden`).
     expect(HEADER).toMatch(
-      /<div className="hidden xl:block">\s*<HoverCard openDelay=\{200\} closeDelay=\{100\}>\s*<HoverCardTrigger asChild>\s*<Badge\s*role="status"\s*aria-label=\{`Weather:/,
-    );
-  });
-
-  it("hides auto-save indicator below xl", () => {
-    if (!phase3Wrapped()) return;
-    expect(HEADER).toMatch(
-      /<div className="hidden xl:block">\s*<HoverCard openDelay=\{200\} closeDelay=\{100\}>\s*<HoverCardTrigger asChild>\s*<div\s*role="status"\s*aria-live="polite"\s*aria-label=\{[\s\S]{0,200}showSavedFlash/,
-    );
-  });
-
-  it("hides tools DropdownMenu below xl", () => {
-    if (!phase3Wrapped()) return;
-    expect(HEADER).toMatch(
-      /<div className="hidden xl:block">\s*<DropdownMenu>\s*<DropdownMenuTrigger asChild>\s*<ToolbarButton[\s\S]{0,300}ariaLabel="Tools menu"/,
+      /<div className="(?![^"]*hidden xl:)[^"]*empty:hidden[^"]*">\s*<GlobalMarketEventChip \/>\s*\{activeEvents\.map\(\(e\) => \(\s*<ActiveEventChip/,
     );
   });
 
-  it("hides OnlineCount below xl", () => {
+  it("hides the weather chip below xl", () => {
     if (!phase3Wrapped()) return;
     expect(HEADER).toMatch(
-      /<div className="hidden xl:block">\s*<OnlineCount \/>\s*<\/div>/,
+      /<div className="hidden xl:flex[^"]*">\s*<HeaderInfoCard[\s\S]{0,200}<WeatherCardContent[\s\S]{0,200}aria-label=\{`Weather:/,
+    );
+  });
+
+  it("keeps the save-status live region visible (merged with the cloud button)", () => {
+    if (!phase3Wrapped()) return;
+    expect(HEADER).toMatch(
+      /role="status"\s*aria-live="polite"[\s\S]{0,200}showSavedFlash \? "Saved"/,
+    );
+    // No permanently visible dimmed "Saved" label (P2-1).
+    expect(HEADER).not.toMatch(/opacity-40/);
+  });
+
+  it("removes the wrench tools menu (Reload Config moved to ⋯)", () => {
+    if (!phase3Wrapped()) return;
+    expect(HEADER).not.toMatch(/Tools menu/);
+    expect(HEADER).not.toMatch(/\bWrench\b/);
+    expect(countOccurrences(HEADER, /Reload\s*Config/g)).toBe(1);
+  });
+
+  it("hides OnlineCount below xl in the bar", () => {
+    if (!phase3Wrapped()) return;
+    expect(HEADER).toMatch(
+      /<div className="hidden xl:flex[^"]*">\s*<OnlineCount \/>\s*<\/div>/,
     );
   });
 
   it("hides config-source badge below xl", () => {
     if (!phase3Wrapped()) return;
     expect(HEADER).toMatch(
-      /<div className="hidden xl:block">\s*<HoverCard openDelay=\{200\} closeDelay=\{100\}>\s*<HoverCardTrigger asChild>\s*<Badge\s*role="status"\s*aria-label=\{`Config source:/,
+      /<div className="hidden xl:flex[^"]*">\s*<HeaderInfoCard[\s\S]{0,300}<ConfigSourceCardContent[\s\S]{0,300}aria-label=\{`Config source:/,
     );
   });
 
-  it("renders a 'More' overflow menu at lg (1024-1279px)", () => {
+  it("renders the always-visible 'More header actions' overflow menu", () => {
     if (!phase3Wrapped()) return;
-    expect(HEADER).toMatch(/<div className="hidden lg:block xl:hidden">/);
-    expect(HEADER).toMatch(/aria-label="More header actions"/);
+    expect(HEADER).toMatch(/ariaLabel="More header actions"/);
   });
 
-  it("overflow menu lists Reload Config, Notifications, Save to Cloud", () => {
+  it("overflow menu lists Reload Config, Live/Local, online count, Load from Cloud", () => {
     if (!phase3Wrapped()) return;
-    expect(HEADER).toMatch(
-      /aria-label="More header actions"[\s\S]{0,3000}Reload\s*Config/,
-    );
-    expect(HEADER).toMatch(
-      /aria-label="More header actions"[\s\S]{0,3000}Notifications/,
-    );
-    expect(HEADER).toMatch(
-      /aria-label="More header actions"[\s\S]{0,3000}Save to\s*Cloud/,
-    );
+    const menu = HEADER.slice(HEADER.indexOf('ariaLabel="More header actions"'));
+    expect(menu).toMatch(/^[\s\S]{0,4000}Reload\s*Config/);
+    expect(menu).toMatch(/^[\s\S]{0,4000}Live \(Supabase\)/);
+    expect(menu).toMatch(/^[\s\S]{0,4000}<OnlineCount \/>/);
+    expect(menu).toMatch(/^[\s\S]{0,4000}Load\s*from Cloud/);
+  });
+
+  it("hides the signed-out cloud icon (Sign In pill only, P2-3)", () => {
+    if (!phase3Wrapped()) return;
+    expect(HEADER).not.toMatch(/Sign in for Cloud Save/);
+    expect(HEADER).toMatch(/label="Sign In"/);
   });
 });
 
 describe("Phase 3 — non-regressions", () => {
   it("keeps the world clock wiring (Phase 4 ship)", () => {
     expect(HEADER).toMatch(
-      /formatWorldClock\s*\(\s*displayTick\s*,\s*worldClock\s*\)/,
+      /formatWorldClock\s*\(\s*worldUtcMs\s*,\s*worldClock\s*\)/,
     );
   });
 

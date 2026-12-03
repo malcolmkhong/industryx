@@ -110,6 +110,18 @@ vi.mock("@/lib/game/production/engine/tick/productionSnapshot", () => ({
   buildProductionSnapshotServer: vi.fn(() => ({ storageOverflow: {} })),
 }));
 
+// Passive RP income reads the DB-loaded balance config (getBalance), which
+// this smoke test does not load. Its math is covered by
+// runServerTicks.passiveResearch.test.ts; here it contributes nothing.
+vi.mock("@/lib/game/config/balance/balanceConfig", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/game/config/balance/balanceConfig")>()),
+  getBalance: vi.fn(() => ({ rp: {} })),
+}));
+vi.mock("@/lib/game/production/engine/tick/passiveResearchIncome", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/game/production/engine/tick/passiveResearchIncome")>()),
+  addPassiveResearchIncome: vi.fn((researchPoints: number) => researchPoints),
+}));
+
 vi.mock("@/lib/db/infra/initialState.server", () => ({
   fetchCanonicalInitialState: vi.fn(async () => ({
     money: 2000,
@@ -124,6 +136,16 @@ vi.mock("@/lib/db/infra/initialState.server", () => ({
     quests: [],
     resourceCapacity: { iron: 100 },
     drones: { fleet: [], completedMissions: 0, totalEarned: 0 },
+    // T13: runServerTicks accrues payouts server-side and validates the
+    // payout state (the real canonical initial state always carries it).
+    payoutConfig: {
+      basePayoutInterval: 100,
+      lastPayoutTick: 0,
+      totalPayoutsReceived: 0,
+      autoCollect: true,
+    },
+    pendingPayout: 0,
+    payoutHistory: [],
     prestigeState: {
       corporationPoints: 0,
       totalPrestiges: 0,

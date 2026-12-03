@@ -4,7 +4,8 @@
 // Phase 6, action #8: server-authoritative daily reward.
 //
 // Two layers:
-//   1. validateClaimDailyReward(day, state)  - read-only invariant check
+//   1. validateClaimDailyReward(day, state, { today, template }) -
+//      read-only once-per-UTC-day + streak-position check
 //   2. handleClaimDailyRewardAction(payload, state, userId) - server
 //      handler that reads now_iso() RPC, computes UTC today/yesterday,
 //      multiplies by streak multiplier, and mutates state.
@@ -145,66 +146,93 @@ function makeState(overrides?: {
   };
 }
 
-// ─── Validator (read-only invariants) ─────────────────────────────────
+// ─── Validator (once-per-UTC-day + streak position) ───────────────────
+
+const CTX = { today: "2026-08-05", template: HOIST_WEEKLY_DAILY_REWARDS };
+
+function streakFields(state: Partial<GameState>) {
+  return {
+    weeklyRewards: state.loginStreak!.weeklyRewards,
+    currentStreak: 2,
+    longestStreak: 2,
+    totalLogins: 2,
+  };
+}
 
 describe("validateClaimDailyReward (validator)", () => {
-  it("accepts day 1-7 with unclaimed reward", () => {
+  it("accepts the streak-position day (yesterday streak 1 -> day 2)", () => {
     const state = makeState();
-    const result = validateClaimDailyReward(1, state);
+    const result = validateClaimDailyReward(2, state, CTX);
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.rewardIdx).toBe(0);
+      expect(result.rewardIdx).toBe(1);
+      expect(result.currentStreak).toBe(2);
+      expect(result.claimDate).toBe("2026-08-05");
     }
   });
 
   it("rejects day outside 1-7", () => {
     const state = makeState();
-    expect(validateClaimDailyReward(0, state).ok).toBe(false);
-    expect(validateClaimDailyReward(8, state).ok).toBe(false);
-    expect(validateClaimDailyReward(-1, state).ok).toBe(false);
-    expect(validateClaimDailyReward(1.5, state).ok).toBe(false);
+    expect(validateClaimDailyReward(0, state, CTX).ok).toBe(false);
+    expect(validateClaimDailyReward(8, state, CTX).ok).toBe(false);
+    expect(validateClaimDailyReward(-1, state, CTX).ok).toBe(false);
+    expect(validateClaimDailyReward(1.5, state, CTX).ok).toBe(false);
   });
 
-  it("rejects day not in weeklyRewards", () => {
-    const state = makeState({
-      loginStreak: makeStreak({
-        weeklyRewards: [makeReward({ day: 1, claimed: false })],
-      }),
+  it("rejects a day other than the streak position", () => {
+    const result = validateClaimDailyReward(3, makeState(), CTX);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe("DAILY_REWARD_WRONG_DAY");
+  });
+
+  it("rejects a day missing from the server template", () => {
+    const result = validateClaimDailyReward(2, makeState(), {
+      today: CTX.today,
+      template: HOIST_WEEKLY_DAILY_REWARDS.filter((r) => r.day !== 2),
     });
-    const result = validateClaimDailyReward(2, state);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain("No daily reward configured for day 2");
     }
   });
 
-  it("rejects double-claim (already claimed)", () => {
+  it("rejects double-claim (slot already claimed)", () => {
     const state = makeState({
       loginStreak: makeStreak({
-        weeklyRewards: [makeReward({ day: 1, claimed: true })],
+        weeklyRewards: [
+          makeReward({ day: 1, claimed: true }),
+          makeReward({ day: 2, claimed: true }),
+        ],
       }),
     });
-    const result = validateClaimDailyReward(1, state);
+    const result = validateClaimDailyReward(2, state, CTX);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain("already claimed");
     }
   });
 
+  it("rejects a malformed server date key (fail closed)", () => {
+    const result = validateClaimDailyReward(2, makeState(), {
+      today: "<html>",
+      template: HOIST_WEEKLY_DAILY_REWARDS,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe("SERVER_TIME_UNAVAILABLE");
+  });
+
   it("does NOT enforce reward.amount — handler owns the payout", () => {
-    // Validator only checks invariants. A tampered amount in the
-    // state must not be rejected by the validator — the handler
-    // uses the server-authoritative WEEKLY_DAILY_REWARDS amount
-    // regardless of what the state says.
     const state = makeState({
       loginStreak: makeStreak({
-        weeklyRewards: [makeReward({ day: 1, type: "money", amount: 99999 })],
+        weeklyRewards: [
+          makeReward({ day: 1, claimed: true }),
+          makeReward({ day: 2, type: "money", amount: 99999 }),
+        ],
       }),
     });
-    expect(validateClaimDailyReward(1, state).ok).toBe(true);
+    expect(validateClaimDailyReward(2, state, CTX).ok).toBe(true);
   });
 });
-
 // ─── Mutator (with server-authoritative override) ─────────────────────
 
 describe("applyClaimDailyRewardMutation", () => {
@@ -224,6 +252,7 @@ describe("applyClaimDailyRewardMutation", () => {
         claimDate: "2026-08-05",
         multiplier: 1,
         rewardAmountOverride: 500, // server template
+        ...streakFields(state),
       },
       state,
     );
@@ -242,6 +271,7 @@ describe("applyClaimDailyRewardMutation", () => {
         claimDate: "2026-08-05",
         multiplier: 1,
         rewardAmountOverride: 50,
+        ...streakFields(state),
       },
       state,
     );
@@ -260,6 +290,7 @@ describe("applyClaimDailyRewardMutation", () => {
         claimDate: "2026-08-05",
         multiplier: 1,
         rewardAmountOverride: 100,
+        ...streakFields(state),
       },
       state,
     );
@@ -277,6 +308,7 @@ describe("applyClaimDailyRewardMutation", () => {
         claimDate: "2026-08-05",
         multiplier: 1,
         rewardAmountOverride: 100,
+        ...streakFields(state),
       },
       state,
     );
@@ -298,6 +330,7 @@ describe("applyClaimDailyRewardMutation", () => {
         claimDate: "2026-08-05",
         multiplier: 2, // 5+ day streak
         rewardAmountOverride: 500,
+        ...streakFields(state),
       },
       state,
     );
@@ -314,6 +347,7 @@ describe("applyClaimDailyRewardMutation", () => {
         claimDate: "2026-08-05",
         multiplier: 1,
         rewardAmountOverride: 500,
+        ...streakFields(state),
       },
       state,
     );
@@ -334,6 +368,7 @@ describe("applyClaimDailyRewardMutation", () => {
         claimDate: "2026-08-05",
         multiplier: 1,
         rewardAmountOverride: 500,
+        ...streakFields(state),
       },
       state,
     );
@@ -356,7 +391,7 @@ describe("handleClaimDailyRewardAction (handler)", () => {
       loginStreak: makeStreak({ lastLoginDate: "2026-08-14" }),
     });
     const result = await handleClaimDailyRewardAction(
-      { day: 1 },
+      { day: 2 },
       state,
       "test-user",
     );
@@ -367,8 +402,10 @@ describe("handleClaimDailyRewardAction (handler)", () => {
   });
 
   it("applies server template amount, NOT state amount", async () => {
+    // Missed day -> fresh streak, day 1, track rebuilt from template.
     const state = makeState({
       loginStreak: makeStreak({
+        lastLoginDate: "2026-08-01",
         weeklyRewards: [
           makeReward({ day: 1, type: "money", amount: 99999 }), // tampered
         ],
@@ -395,11 +432,14 @@ describe("handleClaimDailyRewardAction (handler)", () => {
   it("rejects already-claimed slot (validator)", async () => {
     const state = makeState({
       loginStreak: makeStreak({
-        weeklyRewards: [makeReward({ day: 1, claimed: true })],
+        weeklyRewards: [
+          makeReward({ day: 1, claimed: true }),
+          makeReward({ day: 2, claimed: true }),
+        ],
       }),
     });
     const result = await handleClaimDailyRewardAction(
-      { day: 1 },
+      { day: 2 },
       state,
       "test-user",
     );
@@ -409,24 +449,39 @@ describe("handleClaimDailyRewardAction (handler)", () => {
     }
   });
 
-  it("fire-and-forget: writes daily_rewards + user_streaks analytics", async () => {
+  it("analytics are deferred to afterCommit (never written by the handler itself)", async () => {
     const state = makeState({
       loginStreak: makeStreak({ lastLoginDate: "2026-08-04" }),
     });
     const result = await handleClaimDailyRewardAction(
-      { day: 1 },
+      { day: 2 },
       state,
       "test-user",
     );
     expect(result.valid).toBe(true);
-    // Wait for the fire-and-forget promise to settle.
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(mockWriteReward).toHaveBeenCalled();
-    expect(mockUpsertStreak).toHaveBeenCalled();
+    expect(mockWriteReward).not.toHaveBeenCalled();
+    expect(mockUpsertStreak).not.toHaveBeenCalled();
+
+    await result.afterCommit?.();
+    expect(mockWriteReward).toHaveBeenCalledWith(
+      expect.objectContaining({ claimDate: "2026-08-05", dayOfStreak: 2, rewardDay: 2 }),
+    );
+    expect(mockUpsertStreak).toHaveBeenCalledWith(
+      expect.objectContaining({ currentStreak: 2, longestStreak: 2, totalLogins: 2 }),
+    );
   });
 
-  it("day 7 jackpot: server template $2000 bonus + corpPoints", async () => {
-    const state = makeState();
+  it("day 7 jackpot: server template $2000 bonus + corpPoints (7-day multiplier)", async () => {
+    const state = makeState({
+      loginStreak: {
+        ...makeStreak({ currentStreak: 6, lastLoginDate: "2026-08-04" }),
+        weeklyRewards: makeStreak().weeklyRewards.map((r) => ({
+          ...r,
+          claimed: r.day <= 6,
+        })),
+      },
+    });
     const result = await handleClaimDailyRewardAction(
       { day: 7 },
       state,
@@ -436,7 +491,7 @@ describe("handleClaimDailyRewardAction (handler)", () => {
     const prestige = result.correctedState?.prestigeState as {
       corporationPoints: number;
     };
-    expect(prestige.corporationPoints).toBe(100);
+    expect(prestige.corporationPoints).toBe(300); // 100 * 3x (streak 7)
     expect(result.correctedState?.money).toBe(3000); // 1000 + 2000 jackpot
   });
 });

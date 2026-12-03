@@ -13,9 +13,10 @@
 //   - getCurrentUtcDateISO derives YYYY-MM-DD correctly
 //   - getPreviousUtcDateISO returns day-before across month boundary
 //   - getPreviousUtcDateISO handles year boundary (Jan 1)
-//   - compareIso returns -1/0/+1
-//   - isExpiredIso and isValidUntilIso are mutually consistent
-//   - toUtcDateString handles Postgres-style and YYYY-MM-DD inputs
+//   - compareIso returns -1/0/+1 (numeric epoch compare, B4)
+//   - isExpiredIso and isValidUntilIso are mutually consistent and fail closed
+//   - mixed `Z` / `±HH:MM` / microsecond forms compare as instants (B4)
+//   - toUtcDateString returns the UTC date of the instant (B4)
 // ============================================
 
 import { describe, expect, it } from "vitest";
@@ -27,6 +28,7 @@ import {
   getServerNowISOOrNull,
   isExpiredIso,
   isValidUntilIso,
+  parseIsoToEpochMs,
   toUtcDateString,
   type TimeClient,
 } from "@/lib/auth/serverTime";
@@ -222,9 +224,62 @@ describe("isValidUntilIso", () => {
   });
 });
 
+describe("B4: mixed precision / offsets compare as instants", () => {
+  it("compareIso treats Z, +00:00, +00 and microsecond forms of one instant as equal", () => {
+    expect(compareIso("2026-07-15T10:00:00+00:00", "2026-07-15T10:00:00.000Z")).toBe(0);
+    expect(compareIso("2026-07-15 10:00:00.123456+00", "2026-07-15T10:00:00.123Z")).toBe(0);
+    expect(compareIso("2026-07-15T12:00:00+02:00", "2026-07-15T10:00:00Z")).toBe(0);
+  });
+
+  it("truncates (not rounds) sub-millisecond digits", () => {
+    expect(compareIso("2026-07-15T10:00:00.123999Z", "2026-07-15T10:00:00.123Z")).toBe(0);
+    expect(compareIso("2026-07-15T10:00:00.124Z", "2026-07-15T10:00:00.123999Z")).toBe(1);
+  });
+
+  it("orders across offsets where lexicographic order is wrong", () => {
+    // Lexicographically "09:30-05:00" < "10:00Z", but it is 14:30Z.
+    expect(compareIso("2026-07-15T09:30:00-05:00", "2026-07-15T10:00:00Z")).toBe(1);
+    expect(isExpiredIso("2026-07-15T09:30:00-05:00", "2026-07-15T10:00:00.000Z")).toBe(false);
+    expect(isValidUntilIso("2026-07-15T09:30:00-05:00", "2026-07-15T10:00:00.000Z")).toBe(true);
+  });
+
+  it("fails closed on unparseable input", () => {
+    expect(() => compareIso("garbage", "2026-07-15T10:00:00Z")).toThrow(RangeError);
+    expect(() => compareIso("2026-07-15T10:00:00", "2026-07-15T10:00:00Z")).toThrow(RangeError); // no offset
+    expect(() => compareIso("2026-02-30T10:00:00Z", "2026-07-15T10:00:00Z")).toThrow(RangeError);
+    expect(isExpiredIso("garbage", "2026-07-15T10:00:00.000Z")).toBe(true);
+    expect(isExpiredIso("2026-07-15T10:00:00.000Z", "")).toBe(true);
+    expect(isValidUntilIso("garbage", "2026-07-15T10:00:00.000Z")).toBe(false);
+  });
+
+  it("parseIsoToEpochMs returns epoch ms or null", () => {
+    expect(parseIsoToEpochMs("2026-07-15T10:00:00.123456+00:00")).toBe(
+      Date.parse("2026-07-15T10:00:00.123Z"),
+    );
+    expect(parseIsoToEpochMs("2026-07-15T10:00Z")).toBe(Date.parse("2026-07-15T10:00:00Z"));
+    expect(parseIsoToEpochMs("2026-07-15T10:00:00+0530")).toBe(Date.parse("2026-07-15T04:30:00Z"));
+    expect(parseIsoToEpochMs("2026-07-15T24:00:00Z")).toBeNull();
+    expect(parseIsoToEpochMs("2026-07-15T10:00:00+25:00")).toBeNull();
+    expect(parseIsoToEpochMs(null)).toBeNull();
+    expect(parseIsoToEpochMs(1234)).toBeNull();
+  });
+});
+
 describe("toUtcDateString", () => {
   it("accepts Postgres-style ISO with `T` separator", () => {
     expect(toUtcDateString("2026-07-15T12:34:56.789Z")).toBe("2026-07-15");
+  });
+
+  it("returns the UTC calendar date of offset timestamps", () => {
+    expect(toUtcDateString("2026-07-15T23:30:00-05:00")).toBe("2026-07-16");
+    expect(toUtcDateString("2026-07-16T03:00:00+08:00")).toBe("2026-07-15");
+    expect(toUtcDateString("2026-07-15 12:00:00.123456+00")).toBe("2026-07-15");
+  });
+
+  it("returns null for unparseable or offset-less timestamps and bad dates", () => {
+    expect(toUtcDateString("garbage")).toBeNull();
+    expect(toUtcDateString("2026-07-15T12:00:00")).toBeNull();
+    expect(toUtcDateString("2026-02-30")).toBeNull();
   });
 
   it("accepts date-only strings", () => {

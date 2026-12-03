@@ -10,15 +10,32 @@ import { mockSupabaseServer } from '../unit/mocks/supabase';
 
 vi.mock('@/lib/db/access', () => mockSupabaseServer());
 
+const { getMarketStateMock } = vi.hoisted(() => ({ getMarketStateMock: vi.fn() }));
+vi.mock('@/lib/db/game/market', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/db/game/market')>()),
+  getMarketState: getMarketStateMock,
+}));
+
 import { GET } from '@/app/api/market/state/route';
 import { POST as marketAction } from '@/app/api/market/pressure/record/route';
 
 describe('GET /api/market/state', () => {
-  it('returns market state shape', async () => {
+  it('returns the market snapshot with 200', async () => {
+    const snapshot = { tick: 42, prices: [{ id: 'iron', price: 10 }], news: [], volatility: 0.1 };
+    getMarketStateMock.mockResolvedValueOnce(snapshot);
     const res = await GET();
     expect(res.status).toBe(200);
+    expect(await readJson<any>(res)).toEqual({ ...snapshot, activeGlobalEvent: null });
+  });
+
+  it('fails closed with 503 when the market cannot be read', async () => {
+    getMarketStateMock.mockResolvedValueOnce(null);
+    const res = await GET();
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     const body = await readJson<any>(res);
-    expect(body).toBeDefined();
+    expect(body).toEqual({ error: 'market_unavailable' });
+    expect(body.prices).toBeUndefined();
   });
 });
 

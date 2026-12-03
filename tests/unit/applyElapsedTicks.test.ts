@@ -3,7 +3,8 @@
 //
 // Phase 7: server tick injection helper.
 // Validates that elapsed time between server snapshots is correctly
-// converted to game ticks (capped by MAX_TICK_RATE_PER_SECOND) and
+// converted to game ticks (shared computeTickSettlement math: rate-limited
+// by maxTickRatePerSecond per elapsed second, capped by max_offline_ticks) and
 // fails closed on any DB/config error.
 // ============================================
 
@@ -38,7 +39,12 @@ vi.mock("@/lib/db/config/serverConfigFetcher", () => ({
       weather: {},
       productionChains: [],
       tradableResourceIds: [],
-      gameConfig: {},
+      // Live game_config_game tick settlement values.
+      gameConfig: {
+        tick_interval_ms: 1000,
+        max_offline_ticks: 86_400,
+        min_offline_ms: 60_000,
+      },
       loadedAt: 0,
       source: "supabase",
     } as never,
@@ -202,8 +208,8 @@ describe("applyElapsedTicks (Phase 7 server tick injection)", () => {
     expect(result.elapsedTicks).toBe(30);
   });
 
-  it("scales elapsed ticks by game_speed at 5x (within cap)", async () => {
-    // 6s elapsed at 5x → 30 ticks (under MAX_TICK_RATE_PER_SECOND=50)
+  it("scales elapsed ticks by game_speed at 5x (within rate limit)", async () => {
+    // 6s elapsed at 5x → 30 ticks (5 ticks/s, under maxTickRatePerSecond=50/s)
     const result = await applyElapsedTicks(
       makeState(0, 1000),
       "2026-07-09T00:59:54.000Z", // 6 seconds before
@@ -212,14 +218,40 @@ describe("applyElapsedTicks (Phase 7 server tick injection)", () => {
     expect(result.elapsedTicks).toBe(30);
   });
 
-  it("caps elapsed ticks at MAX_TICK_RATE_PER_SECOND (50)", async () => {
-    // 10 hours at 1x = 36000 ticks; cap at 50
+  it("credits the full gap: 10 hours at 1x = 36000 ticks (no 50-tick per-call cap)", async () => {
+    // SERVER_TIME_AUDIT T1: maxTickRatePerSecond is a per-second rate
+    // limit (10h * 50/s never binds at 1x); the absolute catch-up cap is
+    // max_offline_ticks (86400).
     const result = await applyElapsedTicks(
       makeState(0, 1000),
       "2026-07-08T15:00:00.000Z", // 10 hours before
       1,
     );
-    expect(result.elapsedTicks).toBe(50);
+    expect(result.elapsedTicks).toBe(36_000);
+    expect(result.nextTickAt).toBe("2026-07-09T01:00:00.000Z");
+  });
+
+  it("caps a 2-day gap at max_offline_ticks (86400) and forfeits the excess", async () => {
+    const result = await applyElapsedTicks(
+      makeState(0, 1000),
+      "2026-07-07T01:00:00.000Z", // 48 hours before
+      1,
+    );
+    expect(result.elapsedTicks).toBe(86_400);
+    expect(result.settlement?.forfeitedMs).toBe(86_400_000);
+    expect(result.nextTickAt).toBe("2026-07-09T01:00:00.000Z");
+  });
+
+  it("maxTickRatePerSecond limits the tick RATE per elapsed second", async () => {
+    const { getGameLimits } = await import("@/lib/game/config/balance/balanceConfig");
+    (getGameLimits as ReturnType<typeof vi.fn>).mockReturnValueOnce({ maxTickRatePerSecond: 2 });
+    // 30s at 10x would be 300 ticks; rate limit 2/s → 60 ticks.
+    const result = await applyElapsedTicks(
+      makeState(0, 1000),
+      "2026-07-09T00:59:30.000Z",
+      10,
+    );
+    expect(result.elapsedTicks).toBe(60);
   });
 
   it("returns zero ticks when server_now <= last_tick_at (no drift)", async () => {

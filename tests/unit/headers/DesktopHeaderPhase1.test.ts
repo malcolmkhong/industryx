@@ -106,11 +106,15 @@ describe("Phase 1 — design review fixes", () => {
     );
   });
 
-  it("P1.3: inactive speed selector uses text-muted-label (not text-subtle)", () => {
+  it("P1.3 / HEADER_UI_PLAN P2-5: inactive speed selector uses text-subtle and exposes aria-pressed", () => {
+    // HEADER_UI_PLAN.md P2-5 (user-approved 2026-12-02) intentionally
+    // moved the inactive speed text from `text-muted-label` to
+    // `text-subtle` — muted-label on the dark card read as disabled.
     const SEL = read("src/components/game/headers/parts/HeaderSpeedSelect.tsx");
     expect(SEL).toMatch(
-      /isActive\s*\?\s*"text-brand bg-brand\/20"\s*:\s*"text-muted-label hover:text-brand"/,
+      /isActive\s*\?\s*"text-brand bg-brand\/20"\s*:\s*"text-subtle hover:text-brand"/,
     );
+    expect(SEL).toMatch(/aria-pressed=\{isActive\}/);
   });
 
   it("P1.5: no off-scale `text-[11px]` usage in DesktopHeader", () => {
@@ -132,11 +136,11 @@ describe("Phase 1 — design review fixes", () => {
 describe("Phase 1 — regressive design-system checks", () => {
   it("DesktopHeader still uses the world clock (Phase 4 ship not regressed)", () => {
     expect(HEADER).toMatch(
-      /formatWorldClock\s*\(\s*displayTick\s*,\s*worldClock\s*\)/,
+      /formatWorldClock\s*\(\s*worldUtcMs\s*,\s*worldClock\s*\)/,
     );
   });
 
-  it("DesktopHeader still uses usePerSecondTick (Phase 3 ship not regressed)", () => {
-    expect(HEADER).toMatch(/usePerSecondTick\s*\(\s*\)/);
+  it("DesktopHeader still drives the clock per second via useHeaderClock (D4)", () => {
+    expect(HEADER).toMatch(/useHeaderClock\s*\(\s*\)/);
   });
 });

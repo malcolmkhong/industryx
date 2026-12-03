@@ -21,7 +21,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const {
   verifyAuthAndOwnership,
   isAccountLocked,
-  isAdminUserId,
+  isAdminUserDb,
   checkRateLimit,
   loadServerGameStateLite,
   buildCompleteFullStateForServerRow,
@@ -30,7 +30,7 @@ const {
 } = vi.hoisted(() => ({
   verifyAuthAndOwnership: vi.fn(),
   isAccountLocked: vi.fn(),
-  isAdminUserId: vi.fn(),
+  isAdminUserDb: vi.fn(),
   checkRateLimit: vi.fn(),
   loadServerGameStateLite: vi.fn(),
   buildCompleteFullStateForServerRow: vi.fn(),
@@ -57,7 +57,7 @@ vi.mock("@/lib/auth/rateLimiter", () => ({
 }));
 
 vi.mock("@/lib/auth/admin", () => ({
-  isAdminUserId,
+  isAdminUserDb,
 }));
 
 vi.mock("@/lib/auth/serverTime", () => ({
@@ -122,7 +122,7 @@ function setAuthOk() {
     userId: "user-1",
   });
   isAccountLocked.mockResolvedValue({ locked: false });
-  isAdminUserId.mockReturnValue(false);
+  isAdminUserDb.mockResolvedValue(false);
   checkRateLimit.mockResolvedValue(null);
   isServerGameStateAvailable.mockReturnValue(true);
   loadServerGameStateLite.mockResolvedValue(makeBaseRow());

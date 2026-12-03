@@ -241,7 +241,7 @@ describe("P0: Config table routes require auth", () => {
 // node --test reports at least one passing test in this file.
 
 describe("auth-routes suite (smoke)", () => {
-  it("smoke test (live tests skipped)" + (LIVE ? " — live tests ran" : " — live tests skipped"), () => {
+  it("smoke test (live tests skipped)" + (LIVE ? " â€” live tests ran" : " â€” live tests skipped"), () => {
     assert.ok(true);
   });
 });

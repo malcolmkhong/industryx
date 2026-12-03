@@ -1,25 +1,22 @@
 /**
- * tests/unit/headers/DesktopHeaderClock.test.ts — Phase 4 of the time
- * refactor. Static-analysis regression for DesktopHeader so the world-clock
- * wiring stays intact across future edits.
+ * tests/unit/headers/DesktopHeaderClock.test.ts — world-clock wiring for
+ * DesktopHeader (SERVER_TIME_AUDIT D4).
  *
  * Why static: this repo's component test pattern (see
  * tests/unit/components/auth/bootstrapScreens.test.ts) is to read the source
- * and assert invariants. There is no @testing-library/react. This file
- * follows the same shape.
+ * and assert invariants. The clock math itself is unit-tested in
+ * tests/unit/headers/headerClockMath.test.ts and the hook in
+ * tests/unit/headers/useHeaderClock.test.tsx.
  *
- * Invariants we depend on (any breakage will silently display local time):
- *   1. The header renders the world clock via `formatWorldClock(tick, clock)`.
- *   2. `formatClock(new Date())` is no longer used (regression — would
- *      display the user's local time, breaking the "shared clock" rule).
- *   3. `formatShortDate` is no longer imported or rendered (CEO spec:
- *      remove the date).
- *   4. The header subscribes to `worldClock` from the store and to
- *      `usePerSecondTick` so the clock animates every real second.
- *   5. The header derives the displayed tick as `gameTick + perSecondTick`
- *      so per-second interpolation between server pushes is monotonic.
- *   6. The aria-label uses "World time" (not "Local time") so screen
- *      readers describe the right thing.
+ * Invariants we depend on:
+ *   1. The world clock (HH:MM) is SHARED: `formatWorldClock(worldUtcMs,
+ *      worldClock)` where `worldUtcMs` is server UTC from `useHeaderClock`
+ *      — never derived from the per-player `gameTick` or `Date.now()`.
+ *   2. "tick N" is the player's own tick interpolated by `useHeaderClock`
+ *      (reset on each server gameTick, advances at game speed) — the old
+ *      `gameTick + perSecondTick` counter (never reset, ignored speed) is gone.
+ *   3. `formatClock(new Date())` / `formatShortDate` are not used.
+ *   4. The aria-label says "World time … UTC".
  */
 
 import { readFileSync } from "node:fs";
@@ -37,34 +34,34 @@ describe("DesktopHeader — clock display wiring", () => {
     expect(SRC).toMatch(/import\s*\{[^}]*formatWorldClock[^}]*\}\s*from\s*["']@\/lib\/utils\/time["']/);
   });
 
-  it("calls formatWorldClock with the displayed tick + worldClock", () => {
-    expect(SRC).toMatch(/formatWorldClock\s*\(\s*displayTick\s*,\s*worldClock\s*\)/);
+  it("calls formatWorldClock with the server-anchored worldUtcMs + worldClock", () => {
+    expect(SRC).toMatch(/formatWorldClock\s*\(\s*worldUtcMs\s*,\s*worldClock\s*\)/);
   });
 
-  it("subscribes to worldClock (store selector OR default constant)", () => {
-    // Two equivalent wirings are valid:
-    //   1. useGameStore((s) => s.worldClock) — dynamic per-user clock
-    //   2. DEFAULT_WORLD_CLOCK constant — canonical anchor when the
-    //      store does not need to ship the descriptor yet.
-    // Either is acceptable; this test pins the contract that the
-    // worldClock descriptor is in scope by the time formatWorldClock
-    // is called.
-    const matchesStore =
-      /useGameStore\s*\(\s*\(\s*s\s*\)\s*=>\s*s\.worldClock\s*\)/.test(SRC);
-    const matchesDefault = /DEFAULT_WORLD_CLOCK/.test(SRC);
-    expect(matchesStore || matchesDefault).toBe(true);
+  it("never feeds the per-player tick into the world clock", () => {
+    expect(SRC).not.toMatch(/formatWorldClock\s*\(\s*(displayTick|gameTick)/);
   });
 
-  it("calls usePerSecondTick for per-second re-renders", () => {
-    expect(SRC).toMatch(/usePerSecondTick\s*\(\s*\)/);
+  it("uses the DEFAULT_WORLD_CLOCK descriptor (display offset)", () => {
+    expect(SRC).toMatch(/DEFAULT_WORLD_CLOCK/);
   });
 
-  it("derives displayTick as gameTick + perSecondTick (interpolation)", () => {
-    expect(SRC).toMatch(/displayTick\s*=\s*gameTick\s*\+\s*perSecondTick/);
+  it("derives displayTick and worldUtcMs from useHeaderClock()", () => {
+    expect(SRC).toMatch(
+      /import\s*\{\s*useHeaderClock\s*\}\s*from\s*["']@\/lib\/hooks\/page\/worldClock\/useHeaderClock["']/,
+    );
+    expect(SRC).toMatch(
+      /const\s*\{\s*displayTick\s*,\s*worldUtcMs\s*\}\s*=\s*useHeaderClock\s*\(\s*\)/,
+    );
   });
 
-  it("uses 'World time' in the clock aria-label", () => {
-    expect(SRC).toMatch(/aria-label=\{`World time/);
+  it("no longer uses the never-reset gameTick + perSecondTick counter", () => {
+    expect(SRC).not.toMatch(/perSecondTick/);
+    expect(SRC).not.toMatch(/usePerSecondTick/);
+  });
+
+  it("uses 'World time … UTC' in the clock aria-label", () => {
+    expect(SRC).toMatch(/aria-label=\{`World time \$\{worldTime\} UTC/);
   });
 });
 
@@ -78,8 +75,6 @@ describe("DesktopHeader — legacy clock removal", () => {
   });
 
   it("no longer renders the date span", () => {
-    // The previous block rendered {formatShortDate(new Date())}. That
-    // string is now gone.
     expect(SRC).not.toMatch(/formatShortDate\s*\(\s*new Date\(\)\s*\)/);
   });
 });

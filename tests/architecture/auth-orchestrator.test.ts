@@ -12,9 +12,12 @@
  *       fetch/axios/undici. Only the route files themselves and the
  *       thin PR-4 wrappers are allowed callers.
  *   A2. No test file under tests/api/auth/ exists for the deprecated
- *       routes (guest/quickstart, device/register, identity/link,
- *       identity/confirm-link). Legacy tests must be moved to
- *       tests/api/auth/_deprecated/ or marked .skip before removal.
+ *       routes (guest/quickstart, device/register, and the removed
+ *       identity/link, identity/confirm-link). Legacy tests must be moved
+ *       to tests/api/auth/_deprecated/ or marked .skip before removal.
+ *   A2b. The removed legacy merge pipeline (identity/link,
+ *       identity/confirm-link, guest/migrate, MergeFlowService) stays
+ *       removed; guest → account merge lives in /api/auth/bootstrap.
  *   A3. src/components/providers/AuthProvider.tsx MUST import
  *       AuthOrchestratorBootstrapDeps from @/lib/auth/orchestrator
  *       (not the legacy AuthOrchestratorDeps alias).
@@ -638,6 +641,24 @@ describe("auth orchestrator architecture", () => {
       );
     }
     expect(violations).toEqual([]);
+  });
+
+  // ─── A2b ───────────────────────────────────────────────────────────
+  // The legacy guest → account merge pipeline was deleted on 2026-12-03:
+  // the merge now happens inside /api/auth/bootstrap
+  // (upgrade_guest_to_auth / resolve_account_progress_conflict_*).
+  it("A2b: removed legacy merge pipeline stays removed", () => {
+    const removed = [
+      "src/app/api/auth/identity/link/route.ts",
+      "src/app/api/auth/identity/confirm-link/route.ts",
+      "src/app/api/auth/guest/migrate/route.ts",
+      "src/lib/hooks/merge/MergeFlowService.ts",
+      "src/lib/hooks/useMergeFlow.ts",
+      "src/lib/db/shared/linkOps.ts",
+      "src/lib/db/shared/merge.ts",
+    ];
+    const present = removed.filter((f) => existsSync(join(REPO_ROOT, f)));
+    expect(present).toEqual([]);
   });
 
   // ─── A3 ────────────────────────────────────────────────────────────

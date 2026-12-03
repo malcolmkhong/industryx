@@ -163,12 +163,34 @@ vi.mock("@/lib/db/game/serverGameState", () => ({
   buildCompleteFullStateForServerRow: vi.fn(),
   loadServerGameStateForLeaderboard: vi.fn(),
   loadServerGameStateForTrade: vi.fn(),
-  loadServerGameStateForPreview: vi.fn(),
   loadActivePlayersSince: vi.fn(),
   loadFullStateForUser: vi.fn(),
   pageServerGameStateFullState: vi.fn(),
   initializeGuestGameState: vi.fn(),
   syncPlayerProgressGameState: vi.fn(),
+}));
+
+// Item 9: the route loads engine config + tick tunables through the loader
+// shared with the action path (runServerTicks is mocked, so an empty
+// config suffices).
+vi.mock("@/lib/game/actions/server/shared/tickSettlementContext", () => ({
+  loadTickSettlementContext: vi.fn().mockResolvedValue({
+    config: { buildings: {}, workers: [], research: [] },
+    settlementConfig: {
+      tickIntervalMs: 1000,
+      maxCatchUpTicks: 100,
+      minOfflineMs: 0,
+      maxTickRatePerSecond: 50,
+    },
+  }),
+}));
+
+// Balance config (limits.maxTickRatePerSecond) for the shared tick math.
+vi.mock("@/lib/game/config/server/configLoader.server", () => ({
+  ensureConfigLoaded: vi.fn().mockResolvedValue({ ok: true }),
+}));
+vi.mock("@/lib/game/config/balance/balanceConfig", () => ({
+  getGameLimits: vi.fn(() => ({ maxTickRatePerSecond: 50 })),
 }));
 
 vi.mock("@/lib/auth/rateLimiter", () => ({
@@ -229,5 +251,45 @@ describe("C-002 — offline-progress route writes market_supply projection", () 
         updatedAt: expect.any(String),
       }),
     );
+  });
+
+  it("T1/T10: settles with the shared math (capped by max_offline_ticks) and returns summary + stateVersion", async () => {
+    const res = await POST(
+      buildRequest({ method: "POST", url: "/api/game/state/offline-progress", body: {} }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ticksApplied: number;
+      stateVersion: number;
+      offlineSummary: { ticksApplied: number; moneyEarned: number } | null;
+      newState: Record<string, unknown>;
+    };
+    // 1h at 1x = 3600 ticks, capped by the mocked max_offline_ticks (100);
+    // the excess is forfeited so the cursor moves to server now.
+    expect(body.ticksApplied).toBe(100);
+    expect(body.offlineSummary).toMatchObject({ ticksApplied: 100, moneyEarned: 10 });
+    expect(body.stateVersion).toBe(1);
+    expect(body.newState._offlineSettlement).toBeUndefined();
+    const [, , patch] = saveServerGameStateOptimistic.mock.calls[0] as Array<Record<string, unknown>>;
+    expect(patch.last_tick_at).toBe("2026-07-15T01:00:00.000Z");
+    expect((patch.full_state as Record<string, unknown>)._offlineSettlement).toBeUndefined();
+  });
+
+  it("T11: a lost CAS race is retried once, then 409 with the current stateVersion", async () => {
+    const { loadServerGameStateForTick } = await import("@/lib/db/game/serverGameState");
+    const loadMock = loadServerGameStateForTick as unknown as ReturnType<typeof vi.fn>;
+    const original = await loadMock.getMockImplementation()?.("user-1");
+    saveServerGameStateOptimistic.mockResolvedValue(null as never);
+    loadMock
+      .mockResolvedValueOnce(original) // initial read
+      .mockResolvedValueOnce({ ...original, state_version: 1 }) // version moved → retry
+      .mockResolvedValueOnce({ ...original, state_version: 2 }); // moved again → 409
+    const res = await POST(
+      buildRequest({ method: "POST", url: "/api/game/state/offline-progress", body: {} }),
+    );
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { code: string; stateVersion: number };
+    expect(body).toMatchObject({ code: "STATE_VERSION_CONFLICT", stateVersion: 2 });
+    expect(saveServerGameStateOptimistic).toHaveBeenCalledTimes(2);
   });
 });

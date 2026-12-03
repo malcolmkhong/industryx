@@ -364,6 +364,10 @@ function makeBaseState(
       number
     >,
     megaProjects: [],
+    // T13: runServerTicks validates payout state; interval far beyond the test horizon so no payout is due.
+    payoutConfig: { basePayoutInterval: 1_000_000, lastPayoutTick: 0, totalPayoutsReceived: 0, autoCollect: true },
+    pendingPayout: 0,
+    payoutHistory: [],
     powerGrid: {
       totalProduction: 0,
       totalConsumption: 0,
