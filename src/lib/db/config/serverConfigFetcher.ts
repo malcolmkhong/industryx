@@ -677,7 +677,7 @@ export async function fetchGameConfigFromSupabase(): Promise<FetchConfigResult> 
       unlockRequirement: m.unlock_requirement,
     })),
     // BUG-095: filter to the canonical 'global' id instead of `data[0]`.
-    // autonoma tests insert per-run rows at gg-global-<random> with default
+    // old E2E test runs inserted per-run rows at gg-global-<random> with default
     // starting_money=1000; those rows are interleaved in the unordered
     // PostgREST response and would silently override the production config.
     // The live row is the one with id='global'.
