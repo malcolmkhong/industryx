@@ -40,7 +40,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Admin status via authoritative admin_users table (cached, env fallback).
+    // Admin status via authoritative admin_users table only (cached, fail closed).
     const isAdmin = await isAdminUserDb(user.id);
 
     return NextResponse.json({

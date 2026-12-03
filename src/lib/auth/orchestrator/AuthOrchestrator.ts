@@ -166,6 +166,16 @@ export class AuthOrchestrator {
    */
   private bootstrapStartedAt = 0;
 
+  /**
+   * Id of the most recent startup() call. The singleton orchestrator can be
+   * started by overlapping callers (React strict-mode mount → unmount →
+   * remount). Each startup() captures its own id; its cleanup only
+   * invalidates in-flight work / releases the shared subscription when it
+   * is still the current startup, so a superseded caller's late cleanup
+   * can never cancel its successor's bootstrap.
+   */
+  private startupId = 0;
+
   constructor(initial: Partial<OrchestratorState> = {}) {
     this.state = { ...INITIAL_STATE, ...initial };
   }
@@ -372,14 +382,23 @@ export class AuthOrchestrator {
       return () => {};
     }
 
+    // This call now owns the orchestrator lifecycle. A previous startup
+    // (if any) is superseded: release ITS auth subscription so handlers
+    // are never double-registered. Its bootstrap is invalidated by the
+    // requestVersion bump inside runBootstrap below.
+    const myStartupId = ++this.startupId;
+    this.authSubscription?.();
+    this.authSubscription = null;
+
     // Step 1: deviceId (plan §4 step 2).
     const deviceId = deps.getDeviceId();
     this.setState({ deviceId });
 
     // Step 3: subscribe to auth state changes (plan §6 OAuth callback
     // timing). Optional — test harnesses may omit it.
+    let mySubscription: (() => void) | null = null;
     if (deps.onAuthStateChange) {
-      this.authSubscription = deps.onAuthStateChange((session) => {
+      const rawUnsubscribe = deps.onAuthStateChange((session) => {
         const prevUserId = this.state.userId;
         this.applySession(session);
         const currentUserId = this.state.userId;
@@ -407,19 +426,70 @@ export class AuthOrchestrator {
           });
         }
       });
+      // Idempotent wrapper: may be released either by a successor
+      // startup() or by this startup's own cleanup.
+      let released = false;
+      mySubscription = () => {
+        if (released) return;
+        released = true;
+        rawUnsubscribe();
+      };
+      this.authSubscription = mySubscription;
     }
 
     // Step 4: run the bootstrap pipeline.
-    void this.runBootstrap({
-      reason: "mount",
-      previousAuthUserId: this.state.previousAuthUserId,
-    });
+    //
+    // Re-entry from terminal statuses:
+    //   - temporary_error is recoverable: a fresh startup() (remount,
+    //     reload of the provider) re-enters the bootstrap flow exactly like
+    //     retry(). Without the RETRY transition the mount bootstrap would
+    //     fire, but its response would be refused by the state machine
+    //     (responses are only accepted from `bootstrapping`) and the
+    //     orchestrator would stay stuck in temporary_error.
+    //   - conflict / recovery_required are deliberately STICKY: they
+    //     require explicit user action on the conflict / recovery screens
+    //     (sign-out, switch account, support). A remount must never
+    //     silently re-bootstrap past them, so no bootstrap is started.
+    const statusAtStartup = this.state.status;
+    if (
+      statusAtStartup !== "conflict" &&
+      statusAtStartup !== "recovery_required"
+    ) {
+      if (statusAtStartup === "temporary_error") {
+        this.applyTransition({ type: "RETRY" });
+      }
+      void this.runBootstrap({
+        reason: "mount",
+        previousAuthUserId: this.state.previousAuthUserId,
+      });
+    }
 
+    let cleanedUp = false;
     return () => {
-      this.authSubscription?.();
-      this.authSubscription = null;
-      // Bump the request version so any in-flight bootstrap is invalidated.
+      if (cleanedUp) return;
+      cleanedUp = true;
+      // Always release the subscription THIS startup created (idempotent;
+      // never touches a successor's subscription).
+      mySubscription?.();
+      if (this.authSubscription === mySubscription) {
+        this.authSubscription = null;
+      }
+      // Superseded: a newer startup owns the in-flight bootstrap. Bumping
+      // requestVersion here would silently cancel it and strand the
+      // orchestrator in "idle" (the strict-mode $0-money bug).
+      if (myStartupId !== this.startupId) return;
+      // Still current: invalidate any in-flight bootstrap.
       this.requestVersion += 1;
+      // A bootstrap cancelled mid-flight with no successor must not leave
+      // the orchestrator in a transient status that a later startup()
+      // cannot leave (STARTUP is only valid from idle). Reset to the
+      // pre-start state so the next startup() runs a clean bootstrap.
+      // Terminal statuses (ready / conflict / recovery_required /
+      // temporary_error / signed_out) are left untouched.
+      const status = this.state.status;
+      if (status === "resolving_session" || status === "bootstrapping") {
+        this.setState({ status: "idle", result: null });
+      }
     };
   }
 
@@ -430,6 +500,30 @@ export class AuthOrchestrator {
     void this.runBootstrap({
       reason: "retry",
       previousAuthUserId: this.state.previousAuthUserId,
+    });
+  }
+
+  /**
+   * Explicit choice on the ACCOUNT_PROGRESS_CONFLICT screen. Re-runs
+   * bootstrap with `conflictResolution`:
+   *   - "keep_auth":  keep the signed-in account's progress; the server
+   *                   releases this device's guest binding (the guest save
+   *                   stays under the guest id, never deleted).
+   *   - "keep_guest": put this device's guest progress on the account; the
+   *                   account's previous save is archived (recoverable).
+   * No-op outside that conflict (double-click safe: the transition leaves
+   * `conflict` synchronously).
+   */
+  resolveConflict(choice: "keep_auth" | "keep_guest"): void {
+    if (this.state.status !== "conflict") return;
+    const result = this.state.result;
+    if (!result || result.status !== "conflict") return;
+    if (result.reason !== "ACCOUNT_PROGRESS_CONFLICT") return;
+    this.applyTransition({ type: "RESOLVE_CONFLICT" });
+    void this.runBootstrap({
+      reason: "resolve_conflict",
+      previousAuthUserId: this.state.previousAuthUserId,
+      conflictResolution: choice,
     });
   }
 
@@ -448,8 +542,14 @@ export class AuthOrchestrator {
    * pure.
    */
   private async runBootstrap(args: {
-    reason: "mount" | "auth_state_change" | "sign_out" | "retry";
+    reason:
+      | "mount"
+      | "auth_state_change"
+      | "sign_out"
+      | "retry"
+      | "resolve_conflict";
     previousAuthUserId: string | null;
+    conflictResolution?: "keep_auth" | "keep_guest";
   }): Promise<void> {
     const deps = this.deps;
     if (!deps) return;
@@ -551,6 +651,9 @@ export class AuthOrchestrator {
       // to the default 'auth_wins_archive_guest'. We deliberately do not
       // forward a client-supplied value here to keep the trust boundary
       // server-side.
+      ...(args.conflictResolution
+        ? { conflictResolution: args.conflictResolution }
+        : {}),
     };
 
     // Issue the bootstrap request. The dep is responsible for fetch +
@@ -609,6 +712,7 @@ export class AuthOrchestrator {
         hasGameState: event.response.hasGameState,
         needsStateLoad: event.response.needsStateLoad,
         gameState: event.response.gameState,
+        stateVersion: event.response.stateVersion ?? null,
         // Migration 079: archive receipt / archived guest id propagate
         // through to the orchestrator state for one-time UI banner.
         archiveReceiptId: event.response.archiveReceiptId ?? null,
@@ -624,6 +728,8 @@ export class AuthOrchestrator {
         reason: event.response.code,
         survivingUserId: event.response.survivingUserId,
         archivedGuestId: event.response.archivedGuestId,
+        authProgress: event.response.authProgress ?? null,
+        guestProgress: event.response.guestProgress ?? null,
       };
     } else if (event.type === "RESPONSE_RECOVERY") {
       patch.result = { status: "recovery_required" };
@@ -676,6 +782,7 @@ export class AuthOrchestrator {
                 isNewUser: event.response.isNewUser,
                 needsStateLoad: event.response.needsStateLoad,
                 gameState: event.response.gameState,
+                stateVersion: event.response.stateVersion ?? null,
               });
             } catch (err) {
               console.warn("[AuthOrchestrator] applyServerState threw:", err);

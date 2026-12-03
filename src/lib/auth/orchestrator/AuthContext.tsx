@@ -14,7 +14,8 @@
 
 import React, { createContext, useEffect, useMemo, useState } from "react";
 
-import { AuthOrchestrator } from "./AuthOrchestrator";
+import type { AuthOrchestrator } from "./AuthOrchestrator";
+import { getAuthOrchestratorSingleton } from "./singleton";
 import type { OrchestratorState } from "./types";
 
 export interface AuthContextValue {
@@ -31,8 +32,10 @@ export function AuthOrchestratorProvider({
 }: {
   children: React.ReactNode;
 }) {
+  // Same instance AuthProvider attaches + starts. A private instance here
+  // would never be started and would report "idle" forever.
   const [orchestrator] = useState<AuthOrchestrator>(
-    () => new AuthOrchestrator(),
+    getAuthOrchestratorSingleton,
   );
   const [state, setState] = useState<OrchestratorState>(
     () => orchestrator.getState(),

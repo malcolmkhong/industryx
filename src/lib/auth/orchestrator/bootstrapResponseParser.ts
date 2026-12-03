@@ -6,7 +6,11 @@
  */
 
 import { isValidServerGameData } from "@/lib/game/state/persistence/serverGameDataSchema";
-import type { BootstrapResponseBody, BootstrapSource } from "./types";
+import type {
+  BootstrapResponseBody,
+  BootstrapSource,
+  ConflictProgressSummary,
+} from "./types";
 
 export { isValidServerGameData } from "@/lib/game/state/persistence/serverGameDataSchema";
 
@@ -24,6 +28,12 @@ function isOptionalNullableString(value: unknown): value is string | null | unde
   return value === undefined || isNullableString(value);
 }
 
+/** Optional `state_version`: absent/null, or a finite non-negative integer. */
+function isOptionalStateVersion(value: unknown): value is number | null | undefined {
+  return value === undefined || value === null
+    || (typeof value === "number" && Number.isInteger(value) && value >= 0);
+}
+
 function isBootstrapSource(value: unknown): value is BootstrapSource {
   return value === "deviceId" || value === "auth" || value === "fresh" || value === "sign_out_to_guest";
 }
@@ -34,6 +44,19 @@ function validMetadata(value: UnknownRecord): { message?: string; retryable?: bo
   return {
     ...(typeof value.message === "string" ? { message: value.message } : {}),
     ...(typeof value.retryable === "boolean" ? { retryable: value.retryable } : {}),
+  };
+}
+
+function parseProgressSummary(value: unknown): ConflictProgressSummary | null {
+  if (!isRecord(value)) return null;
+  const { money, totalMoneyEarned, buildingsCount, gameTick } = value;
+  const nums = [money, totalMoneyEarned, buildingsCount, gameTick];
+  if (!nums.every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  return {
+    money: money as number,
+    totalMoneyEarned: totalMoneyEarned as number,
+    buildingsCount: buildingsCount as number,
+    gameTick: gameTick as number,
   };
 }
 
@@ -79,17 +102,23 @@ export function parseBootstrapResponse(value: unknown): BootstrapResponseBody | 
         || typeof value.isGuest !== "boolean" || typeof value.isNewUser !== "boolean"
         || !isBootstrapSource(value.source) || value.hasGameState !== true
         || value.needsStateLoad !== false || !isValidServerGameData(value.gameState)
-        || !isOptionalNullableString(value.archiveReceiptId) || !isOptionalNullableString(value.archivedGuestId)) return null;
+        || !isOptionalNullableString(value.archiveReceiptId) || !isOptionalNullableString(value.archivedGuestId)
+        || !isOptionalStateVersion(value.stateVersion)) return null;
       return { ...metadata, code: value.code, userId: value.userId, isGuest: value.isGuest,
         isNewUser: value.isNewUser, source: value.source, hasGameState: true,
         needsStateLoad: false, gameState: value.gameState as unknown as Record<string, unknown>,
+        stateVersion: value.stateVersion ?? null,
         archiveReceiptId: value.archiveReceiptId ?? null, archivedGuestId: value.archivedGuestId ?? null };
     case "ACCOUNT_PROGRESS_CONFLICT":
     case "DEVICE_BOUND_TO_OTHER_USER":
       if (typeof value.conflictReason !== "string" || !isNullableString(value.survivingUserId)
         || !isNullableString(value.archivedGuestId)) return null;
+      // Progress summaries are informational: a malformed one becomes null
+      // instead of rejecting the whole conflict response.
       return { ...metadata, code: value.code, conflictReason: value.conflictReason,
-        survivingUserId: value.survivingUserId, archivedGuestId: value.archivedGuestId };
+        survivingUserId: value.survivingUserId, archivedGuestId: value.archivedGuestId,
+        authProgress: parseProgressSummary(value.authProgress),
+        guestProgress: parseProgressSummary(value.guestProgress) };
     case "STATE_RECOVERY_REQUIRED":
       return { ...metadata, code: value.code };
     case "BOOTSTRAP_RATE_LIMITED":

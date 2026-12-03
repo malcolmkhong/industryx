@@ -14,12 +14,11 @@ export interface RequestIpLogEntry {
   userId?: string | null;
 }
 
-const ENDPOINTS_TO_LOG = new Set<string>([
-  '/api/auth/identity/link',
-  '/api/auth/identity/confirm-link',
-  '/api/auth/identity/link',
-  '/api/auth/identity/confirm-link',
-]);
+// Endpoints whose requests are written to request_ip_log. The only entries
+// were the removed legacy merge routes (/api/auth/identity/link and
+// /api/auth/identity/confirm-link), so nothing is logged today; add an
+// endpoint here to opt it in.
+const ENDPOINTS_TO_LOG = new Set<string>([]);
 
 /**
  * Hash the IP using SHA-256. The raw IP is never stored.

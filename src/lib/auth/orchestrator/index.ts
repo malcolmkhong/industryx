@@ -3,6 +3,7 @@
  */
 
 export { AuthOrchestrator } from "./AuthOrchestrator";
+export { getAuthOrchestratorSingleton } from "./singleton";
 export {
   AuthOrchestratorProvider,
   AuthOrchestratorContext,

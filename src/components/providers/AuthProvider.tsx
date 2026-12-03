@@ -12,11 +12,15 @@ import type { User, Session } from "@supabase/supabase-js";
 import { getFingerprint, getCachedFingerprint } from "@/lib/auth/fingerprint";
 import { createDeviceIdStorage } from "@/lib/auth/orchestrator/storage";
 import {
+  listenForBootstrapRetry,
+  listenForConflictResolution,
+} from "@/lib/auth/orchestrator/bootstrapRetryEvent";
+import {
   disableServerValidation,
   initServerValidation,
 } from "@/lib/game/actions/client/serverActions";
 import {
-  AuthOrchestrator,
+  getAuthOrchestratorSingleton,
   type AuthOrchestratorBootstrapDeps,
   type BootstrapResponseBody,
   type BootstrapTelemetryEvent,
@@ -38,10 +42,6 @@ import {
   CloudSyncServiceProvider,
 } from "@/lib/hooks/cloudSync";
 import {
-  MergeFlowService,
-  MergeFlowServiceProvider,
-} from "@/lib/hooks/useMergeFlow";
-import {
   LoginPromptService,
   LoginPromptServiceProvider,
 } from "@/lib/hooks/useLoginPrompt";
@@ -49,9 +49,10 @@ import {
   useGameStore,
   applyServerState,
   hydrateInitialState,
+  resetToStubState,
 } from "@/lib/game/state/store";
 import { setCanonicalInitialState } from "@/lib/game/state/initialServerStateLoader.client";
-import { createStubInitialState } from "@/lib/game/state/store-bootstrap";
+import { onServerStateVersionApplied } from "@/lib/game/state/serverStateOrdering";
 import { extractGameState } from "@/lib/hooks/cloudSync/serializeGameState";
 
 // Check if Supabase is configured
@@ -60,18 +61,10 @@ const isSupabaseConfigured = !!(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
-// M9 audit fix: process-wide orchestrator singleton. Lazy-instantiated
-// so SSR builds don't pay the constructor cost; HMR-safe (the same
-// instance survives module reloads because the module-scoped variable
-// is preserved by Node's require cache + Next's hot reload preserves
-// top-level state across the same module instance).
-let _orchestratorSingleton: AuthOrchestrator | null = null;
-export function getAuthOrchestratorSingleton(): AuthOrchestrator {
-  if (!_orchestratorSingleton) {
-    _orchestratorSingleton = new AuthOrchestrator();
-  }
-  return _orchestratorSingleton;
-}
+// M9 audit fix: process-wide orchestrator singleton. Owned by
+// src/lib/auth/orchestrator/singleton.ts so AuthOrchestratorProvider
+// (status context read by GameShell) observes the SAME instance that this
+// provider attaches and starts.
 
 interface AuthState {
   user: User | null;
@@ -120,9 +113,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => unregisterOrchestrator(orchestrator);
   }, [orchestrator]);
   const [cloudSync] = useState<CloudSyncService>(() => new CloudSyncService());
-  const [mergeFlow] = useState<MergeFlowService>(() => new MergeFlowService());
   const [loginPrompt] = useState<LoginPromptService>(
     () => new LoginPromptService(),
+  );
+
+  // Every server state applied with a known state_version (live tick,
+  // action, offline progress, cloud load) becomes the CAS base of the
+  // next cloud save. Without this, saves after a live tick always 409.
+  useEffect(
+    () =>
+      onServerStateVersionApplied((stateVersion, { reset }) => {
+        cloudSync.setKnownStateVersion(stateVersion, { force: reset });
+      }),
+    [cloudSync],
   );
 
   // Phase 3: mount delegates full startup pipeline to orchestrator
@@ -131,6 +134,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const init = async () => {
       const { createBrowserClient } = await import("@supabase/ssr");
+      // Strict-mode double mount (and fast unmounts): this run was
+      // cancelled while the import was pending. Do NOT attach or start —
+      // the live mount owns the singleton orchestrator. Returning a no-op
+      // keeps the deferred cleanup a no-op too, so it cannot invalidate
+      // the successor's bootstrap.
+      if (cancelled) return () => {};
       // Per RULES.md [SEC-002]: fail closed when config is missing. Returning
       // early here leaves the orchestrator with no Supabase client, which the
       // existing null-guard in orchestrator.attach() handles gracefully.
@@ -284,6 +293,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           isGuest,
           isNewUser,
           gameState,
+          stateVersion,
         }): Promise<void> => {
           try {
             // A1: cache the canonical gameState so the store's
@@ -304,7 +314,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   typeof setCanonicalInitialState
                 >[0],
               );
-              applyServerState(gameState);
+              // Bootstrap is a new authoritative baseline: bypass the
+              // out-of-order guard (T11) and restart ordering from here.
+              // The bootstrap `stateVersion` flows through the applied-
+              // version listener into CloudSyncService, so the first
+              // cloud save already has its CAS base (no extra GET).
+              applyServerState(gameState, undefined, {
+                reset: true,
+                stateVersion: stateVersion ?? null,
+              });
             } else {
               // Fallback only. Canonical bootstrap should already include
               // server_game_state so returning guest progress is preserved.
@@ -331,7 +349,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // Zustand store can ship before bootstrap completes — see
             // the production incident that wiped the auth account's
             // game on 2026-08-06.
-            cloudSync.markHydrated();
+            //
+            // T2 (time audit): markHydrated() also stamps lastSyncAt and
+            // opens the auto-save window, and the applied server tick
+            // seeds lastSavedGameTick so an unchanged store is not
+            // re-uploaded. Only mark when the store really holds server
+            // state — if the fallback hydrateInitialState() failed, the
+            // store is still the stub and saving it would wipe progress.
+            const hydratedStore = useGameStore.getState();
+            if (hydratedStore.hydrated) {
+              cloudSync.markHydrated(hydratedStore.gameTick);
+            } else {
+              console.warn(
+                "[AuthProvider] store not hydrated after bootstrap; cloud saves stay blocked",
+              );
+            }
             // C6 audit fix: removed the redundant cloudSync.load() call
             // that fired when `needsStateLoad && !gameState`. The
             // bootstrap response IS the canonical state per plan §4
@@ -339,10 +371,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // include a gameState, the route's contract is broken and
             // we must surface recovery_required rather than kick off a
             // second async load that races the just-applied state.
-            // Mirror for legacy useAuth() consumers.
-            if (isGuest === false) {
-              void mergeFlow.setContext(userId, getDeviceId());
-            }
+            // Guest → account progress merge already happened server-side
+            // in /api/auth/bootstrap (upgrade_guest_to_auth /
+            // resolve_account_progress_conflict_*).
             // C4 audit fix: dedupe the login prompt per (userId, deviceId).
             // Without this, every re-bootstrap of the same auth user re-fires
             // the prompt, even when the user is just returning to the tab.
@@ -391,6 +422,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             cloudSync.stopAutoSave();
             cloudSync.setUserId(null);
             cloudSync.clearBlocked();
+            // The previous identity's state_version must not become the
+            // next identity's save base.
+            cloudSync.resetServerAuthority();
             disableServerValidation();
             // Drop the cached canonical initial state. Without this,
             // the module-level _cached in initialServerStateLoader.client
@@ -402,12 +436,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // previous user's progress is never visible during the brief
             // window before applyServerState fires. (C1 audit fix: the
             // previous code only did `void stub` which was a no-op.)
-            useGameStore.setState(
-              createStubInitialState() as Partial<
-                ReturnType<typeof useGameStore.getState>
-              >,
-              false,
-            );
+            resetToStubState();
           } catch (err) {
             console.warn("[AuthProvider] clearPreviousUserState failed:", err);
           }
@@ -435,6 +464,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Fingerprint is computed lazily inside the orchestrator ONLY when no
       // session exists. Returning 'unknown' short-circuits quickstart.
       const cleanupStartup = await orchestrator.startup();
+      if (cancelled) {
+        // Unmounted while startup() was settling. Release only what this
+        // run registered; the orchestrator's per-startup token makes
+        // cleanupStartup a no-op if a newer startup already superseded us.
+        unsubState();
+        cleanupStartup();
+        return () => {};
+      }
 
       // Mirror the orchestrator's applied session to legacy AuthContext state
       // on every AUTH_STATE_CHANGED event.
@@ -576,13 +613,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // `applyServerState` catch block for forward compatibility, but
       // no consumer is registered today. Future error surfaces
       // (e.g. a banner / retry CTA) can subscribe here.
-      registerBootstrapRetryHandler(() => {
-        try {
-          orchestrator.retry();
-        } catch (err) {
-          console.warn("[AuthProvider] retry handler threw:", err);
-        }
-      });
+      // Bootstrap error screen "Retry" → orchestrator.retry(). retry() is
+      // a no-op outside temporary_error, so duplicate events while a retry
+      // is in flight cannot start a second bootstrap.
+      const unsubBootstrapRetry = listenForBootstrapRetry(orchestrator);
+      // Conflict screen choices → orchestrator.resolveConflict(choice)
+      // (no-op outside the ACCOUNT_PROGRESS_CONFLICT state).
+      const unsubConflictResolution = listenForConflictResolution(orchestrator);
 
       // Cleanup on unmount
       return () => {
@@ -600,7 +637,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
           authChannel = null;
         }
-        registerBootstrapRetryHandler(() => undefined);
+        unsubBootstrapRetry();
+        unsubConflictResolution();
       };
     };
 
@@ -609,7 +647,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       cleanupPromise.then((fn) => fn?.());
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- orchestrator is the only React dep; cloudSync/loginPrompt/mergeFlow/router are module-level singletons (stable refs)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- orchestrator is the only React dep; cloudSync/loginPrompt/router are module-level singletons (stable refs)
   }, [orchestrator]);
 
   /**
@@ -653,33 +691,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <LoginPromptServiceProvider value={{ service: loginPrompt }}>
-      <MergeFlowServiceProvider value={{ service: mergeFlow }}>
-        <CloudSyncServiceProvider value={{ service: cloudSync }}>
-          <AuthContext.Provider
-            value={{
-              user,
-              session,
-              loading,
-              isGuest: user?.is_anonymous ?? false,
-              deviceId,
-              signInWithGoogle,
-              signInWithGithub,
-              signOut,
-            }}
-          >
-            {children}
-          </AuthContext.Provider>
-        </CloudSyncServiceProvider>
-      </MergeFlowServiceProvider>
+      <CloudSyncServiceProvider value={{ service: cloudSync }}>
+        <AuthContext.Provider
+          value={{
+            user,
+            session,
+            loading,
+            isGuest: user?.is_anonymous ?? false,
+            deviceId,
+            signInWithGoogle,
+            signInWithGithub,
+            signOut,
+          }}
+        >
+          {children}
+        </AuthContext.Provider>
+      </CloudSyncServiceProvider>
     </LoginPromptServiceProvider>
   );
-}
-
-// Exposed for the bootstrap-retry event listener. The orchestrator is a
-// class instance held in React context — to call `retry()` from a DOM event
-// listener we need a module-level reference. AuthProvider registers this
-// bridge in a useEffect that runs once on mount.
-let _bootstrapRetryHandler: (() => void) | null = null;
-export function registerBootstrapRetryHandler(handler: () => void): void {
-  _bootstrapRetryHandler = handler;
 }

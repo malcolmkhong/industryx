@@ -112,10 +112,30 @@ export function verifyChecksum(
  * @param options.allowHighRisk When true, high-risk violations are accepted
  *                             (used for tests or admin overrides)
  */
+export interface ValidateGameStateOptions {
+  skipDeltaChecks?: boolean;
+  allowHighRisk?: boolean;
+  /** Server "now" (DB clock, epoch ms). Enables the tick-rate check. */
+  serverNowMs?: number;
+  /**
+   * Server-owned stamp (epoch ms) of when `previousState.gameTick` was
+   * settled/saved, e.g. `server_game_state.last_tick_at`. Falls back to
+   * the server-stamped `previousState.lastOnlineTimestamp`.
+   */
+  previousServerStampMs?: number;
+}
+
+function resolvePositiveFinite(...candidates: unknown[]): number | null {
+  for (const c of candidates) {
+    if (typeof c === "number" && Number.isFinite(c) && c > 0) return c;
+  }
+  return null;
+}
+
 export async function validateGameState(
   gameState: Record<string, unknown>,
   previousState?: Record<string, unknown>,
-  options?: { skipDeltaChecks?: boolean; allowHighRisk?: boolean },
+  options?: ValidateGameStateOptions,
 ): Promise<GameStateValidation> {
   const violations: string[] = [];
   let riskLevel: GameStateValidation["riskLevel"] = "none";
@@ -271,20 +291,32 @@ export async function validateGameState(
       }
     }
 
-    // Check for impossibly fast tick progression
-    const prevTime = Number(previousState.lastOnlineTimestamp) || 0;
-    const currTime = Number(gameState.lastOnlineTimestamp) || 0;
-    if (prevTime > 0 && currTime > prevTime) {
-      const elapsedSeconds = (currTime - prevTime) / 1000;
-      const tickDelta = currTick - prevTick;
-      if (elapsedSeconds > 0) {
-        const tickRate = tickDelta / elapsedSeconds;
-        if (tickRate > limits.maxTickRatePerSecond) {
-          violations.push(
-            `Tick rate too high: ${tickRate.toFixed(1)}/s (max: ${limits.maxTickRatePerSecond}/s)`,
-          );
-          riskLevel = "critical";
-        }
+    // Check for impossibly fast tick progression.
+    //
+    // T3 (time audit 2026-12-03): BOTH timestamps are server-owned. The
+    // client's `gameState.lastOnlineTimestamp` is never read — a forged
+    // future value (rate ≈ 0) or an omitted value (check skipped) used to
+    // bypass this check. The anchor is the previous server stamp
+    // (`options.previousServerStampMs`, e.g. `last_tick_at`, falling back
+    // to the server-stamped `previousState.lastOnlineTimestamp`) and "now"
+    // is the DB clock (`options.serverNowMs`). Without a server "now" the
+    // check cannot run — callers that want it MUST pass `serverNowMs`.
+    const prevTime = resolvePositiveFinite(
+      options?.previousServerStampMs,
+      Number(previousState.lastOnlineTimestamp),
+    );
+    const currTime = resolvePositiveFinite(options?.serverNowMs);
+    const tickDelta = currTick - prevTick;
+    if (prevTime !== null && currTime !== null && tickDelta > 0) {
+      // Clamp to >= 1 s so equal / backwards server stamps cannot make
+      // the elapsed window zero and skip the check.
+      const elapsedSeconds = Math.max((currTime - prevTime) / 1000, 1);
+      const tickRate = tickDelta / elapsedSeconds;
+      if (tickRate > limits.maxTickRatePerSecond) {
+        violations.push(
+          `Tick rate too high: ${tickRate.toFixed(1)}/s (max: ${limits.maxTickRatePerSecond}/s)`,
+        );
+        riskLevel = "critical";
       }
     }
 

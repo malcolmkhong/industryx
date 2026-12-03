@@ -1,19 +1,17 @@
 /**
  * Shared admin authentication utility for API routes.
  * Verifies the user's session and checks admin status against the admin_users
- * Supabase table (with ADMIN_UIDS env var as bootstrap fallback).
+ * Supabase table ONLY. There is no env-var fallback: when admin_users cannot
+ * be read, nobody is treated as an admin (fail closed).
  *
  * Iteration 2 of the Database Centralization migration (2026-06-20):
- * The admin_users query logic and 60s in-memory cache have moved to
- * `@/lib/db/admin/admins`. This file re-exports them under the original names
- * (isAdminUserId, isAdminUserDb, clearAdminCache) to preserve the existing
- * public API and avoid breaking every call site.
+ * The admin_users query logic and cache have moved to `@/lib/db/admin/admins`.
+ * This file re-exports them (isAdminUserDb, clearAdminCache).
  */
 
-import { createClient } from '@/lib/db/access';;
+import { createClient } from '@/lib/db/access';
 import { NextResponse } from "next/server";
 import {
-  isAdminUserIdInEnv as _isAdminUserIdInEnv,
   isAdminUserIdInDb as _isAdminUserIdInDb,
   clearAdminCache as _clearAdminCache,
 } from "@/lib/db/admin/admins";
@@ -24,18 +22,8 @@ export interface AdminUser {
 }
 
 /**
- * Synchronous bootstrap check against ADMIN_UIDS env var.
- * Used in hot paths where async DB call is not feasible (and as fallback
- * when the DB is unreachable). For authoritative admin checks, use verifyAdmin.
- */
-export function isAdminUserId(userId: string): boolean {
-  return _isAdminUserIdInEnv(userId);
-}
-
-/**
- * Authoritative async admin check. Queries the admin_users table with an
- * in-memory cache (1-minute TTL). Falls back to ADMIN_UIDS env var if the DB
- * is unreachable (bootstrap / outage resilience).
+ * Authoritative async admin check against the admin_users table (Redis-
+ * cached). Returns false when the table cannot be read (fail closed).
  */
 export async function isAdminUserDb(userId: string): Promise<boolean> {
   return _isAdminUserIdInDb(userId);
@@ -50,8 +38,7 @@ export function clearAdminCache(): void {
  * admin. Returns false if not authenticated or not an admin.
  *
  * Single source of truth for "is the current user an admin" — uses the
- * authoritative admin_users table via the cache, with ADMIN_UIDS env as
- * bootstrap fallback. Client components should call this through the
+ * authoritative admin_users table via the cache. Client components should call this through the
  * /api/auth/session/me endpoint (which uses this helper internally) rather than
  * importing server-only Supabase client directly.
  */
@@ -93,7 +80,7 @@ export async function verifyAdmin(): Promise<
       };
     }
 
-    // M7 FIX: authoritative admin check via admin_users table (with env var fallback).
+    // M7 FIX: authoritative admin check via admin_users table only.
     const isAdmin = await isAdminUserDb(user.id);
     if (!isAdmin) {
       return {

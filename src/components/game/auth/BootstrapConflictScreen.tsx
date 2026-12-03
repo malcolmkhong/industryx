@@ -46,6 +46,53 @@ export type BootstrapConflictReason =
   | "DEVICE_BOUND_TO_OTHER_USER"
   | "ACCOUNT_PROGRESS_CONFLICT";
 
+/** Props-only mirror of the orchestrator's ConflictProgressSummary. */
+export interface ConflictProgressSummaryView {
+  money: number;
+  totalMoneyEarned: number;
+  buildingsCount: number;
+  gameTick: number;
+}
+
+const moneyFormatter = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 0,
+});
+
+function ProgressColumn({
+  label,
+  summary,
+}: {
+  label: string;
+  summary: ConflictProgressSummaryView | null | undefined;
+}) {
+  return (
+    <div
+      className="flex flex-col gap-1 rounded-lg border border-muted-label/30 bg-background/60 p-3"
+      data-slot="bootstrap-conflict-progress"
+    >
+      <span className="text-xs font-semibold uppercase tracking-wide text-muted-label">
+        {label}
+      </span>
+      {summary ? (
+        <dl className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-sm">
+          <dt className="text-muted-label">Money</dt>
+          <dd className="text-right tabular-nums">
+            ${moneyFormatter.format(summary.money)}
+          </dd>
+          <dt className="text-muted-label">Earned</dt>
+          <dd className="text-right tabular-nums">
+            ${moneyFormatter.format(summary.totalMoneyEarned)}
+          </dd>
+          <dt className="text-muted-label">Buildings</dt>
+          <dd className="text-right tabular-nums">{summary.buildingsCount}</dd>
+        </dl>
+      ) : (
+        <span className="text-sm text-muted-label">Details unavailable</span>
+      )}
+    </div>
+  );
+}
+
 export interface BootstrapConflictScreenProps {
   /** Which plan §12 conflict case applies. */
   reason: BootstrapConflictReason;
@@ -60,6 +107,16 @@ export interface BootstrapConflictScreenProps {
   archivedGuestId?: string | null;
   /** Primary CTA — controlled server continuation / sign-out retry. */
   onResolve: () => void;
+  /**
+   * ACCOUNT_PROGRESS_CONFLICT only: put this device's guest progress on
+   * the signed-in account (the account's old save is archived). Hidden
+   * when omitted.
+   */
+  onKeepGuestProgress?: () => void;
+  /** ACCOUNT_PROGRESS_CONFLICT only: summary of the account's save. */
+  authProgress?: ConflictProgressSummaryView | null;
+  /** ACCOUNT_PROGRESS_CONFLICT only: summary of this device's guest save. */
+  guestProgress?: ConflictProgressSummaryView | null;
   /** R-A audit fix 2026-07-18: M6 secondary CTA — sign out and start
    * over as a guest. Optional because the conflict surface may be
    * shown in a context where sign-out is not yet safe (e.g. the
@@ -97,18 +154,16 @@ const REASON_META: Record<BootstrapConflictReason, ReasonMeta> = {
     resolveLabelDefault: "Switch account",
   },
   ACCOUNT_PROGRESS_CONFLICT: {
-    title: "Account progress conflict",
-    headline: "Your account and this device already have saved progress.",
+    title: "Choose which progress to keep",
+    headline: "Your account and this device both have saved progress.",
     body:
-      "Your authenticated account and the active guest binding on this " +
-      "device both contain gameplay progress. IndustriaX never auto-merges " +
-      "progress — choose how to resolve before continuing.",
+      "Two saves cannot be combined, so pick one to continue with. The " +
+      "other is archived, not deleted — support can restore it.",
     bullets: [
-      "Keep your authenticated account's progress and archive the guest.",
-      "Sign out and continue with this device's guest progress instead.",
-      "Contact support to preserve both, if this is unexpected.",
+      "Keep my account: continue with your account's save. This device's guest save is set aside.",
+      "Use this device's progress: your account continues from the guest save. The account's old save is archived.",
     ],
-    resolveLabelDefault: "Continue with my account",
+    resolveLabelDefault: "Keep my account",
   },
 };
 
@@ -129,13 +184,18 @@ export function BootstrapConflictScreen({
   survivingUserId = null,
   archivedGuestId = null,
   onResolve,
+  onKeepGuestProgress,
+  authProgress = null,
+  guestProgress = null,
   onSignOutAndStartOver,
   resolveLabel,
   className,
 }: BootstrapConflictScreenProps) {
   const meta = REASON_META[reason];
+  const isProgressConflict = reason === "ACCOUNT_PROGRESS_CONFLICT";
+  // Raw ids are support metadata; the choice is made from the summaries.
   const showProgressIds =
-    reason === "ACCOUNT_PROGRESS_CONFLICT" &&
+    isProgressConflict &&
     (survivingUserId != null || archivedGuestId != null);
 
   return (
@@ -211,6 +271,13 @@ export function BootstrapConflictScreen({
             ))}
           </ul>
 
+          {isProgressConflict && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <ProgressColumn label="Your account" summary={authProgress} />
+              <ProgressColumn label="This device (guest)" summary={guestProgress} />
+            </div>
+          )}
+
           {showProgressIds && (
             <div
               className={cn(
@@ -281,11 +348,23 @@ export function BootstrapConflictScreen({
               Sign out and start over
             </Button>
           )}
+          {isProgressConflict && onKeepGuestProgress && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="default"
+              onClick={() => onKeepGuestProgress()}
+              className="w-full sm:w-auto"
+              data-testid="bootstrap-conflict-keep-guest"
+            >
+              Use this device&apos;s progress
+            </Button>
+          )}
           <Button
             type="button"
             variant="default"
             size="default"
-            onClick={onResolve}
+            onClick={() => onResolve()}
             className="w-full sm:w-auto"
             data-testid="bootstrap-conflict-resolve"
           >

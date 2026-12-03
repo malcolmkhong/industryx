@@ -24,7 +24,9 @@
  *   ready -> resolving_session               on AUTH_USER_CHANGED (e.g., OAuth callback, account switch)
  *   signed_out -> resolving_session          on SIGN_OUT_COMPLETE (after server sign-out, guest bootstrap triggered)
  *   temporary_error -> resolving_session     on RETRY
- *   conflict / recovery_required stay sticky (no auto-recovery)
+ *   conflict -> resolving_session            on RESOLVE_CONFLICT (explicit user choice)
+ *   conflict -> signed_out                   on SIGN_OUT (user chose sign out)
+ *   conflict / recovery_required otherwise stay sticky (no auto-recovery)
  *
  * Hard rules:
  *   - Only the latest in-flight request may apply state. Stale-response
@@ -77,7 +79,8 @@ export type TransitionEvent =
   | { type: "AUTH_USER_CHANGED"; userId: string | null }
   | { type: "SIGN_OUT" }
   | { type: "SIGN_OUT_COMPLETE" }
-  | { type: "RETRY" };
+  | { type: "RETRY" }
+  | { type: "RESOLVE_CONFLICT" };
 
 // ─── Side effect hints ──────────────────────────────────────────────────
 
@@ -192,7 +195,10 @@ export function transition(
     case "SIGN_OUT": {
       // User clicked sign-out. Move to signed_out so the UI can show a
       // spinner and so the orchestrator can run guest bootstrap next.
-      if (current === "ready") {
+      // Also valid from `conflict`: the conflict screen offers "sign out
+      // and start over", which previously left the player stuck because
+      // every later transition was ignored from `conflict`.
+      if (current === "ready" || current === "conflict") {
         return {
           nextStatus: "signed_out",
           effects: ["block_gameplay"],
@@ -222,6 +228,19 @@ export function transition(
       // (sign-out, switch account, support) — so RETRY is intentionally
       // ignored for them.
       if (current === "temporary_error") {
+        return {
+          nextStatus: "resolving_session",
+          effects: ["block_gameplay"],
+        };
+      }
+      return { nextStatus: current, effects: [] };
+    }
+
+    case "RESOLVE_CONFLICT": {
+      // Explicit user choice on the conflict screen (e.g. "continue with my
+      // account"). Re-runs bootstrap with the chosen resolution; plain
+      // RETRY stays ignored for conflict so nothing loops automatically.
+      if (current === "conflict") {
         return {
           nextStatus: "resolving_session",
           effects: ["block_gameplay"],

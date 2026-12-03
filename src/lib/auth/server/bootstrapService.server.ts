@@ -34,6 +34,8 @@ import {
   callBootstrapAuthenticated,
   callCreateSignedOutGuestAfterSignout,
   callUpgradeGuestToAuth,
+  callResolveConflictKeepAuth,
+  callResolveConflictKeepGuest,
   callEnsureProfileAndState,
   rowErrorCode,
   type BootstrapErrorCode,
@@ -70,6 +72,11 @@ export interface BootstrapReadyPayload {
   /** Server-owned, canonical-hydrated game state ready for client apply. */
   gameState: ServerGameData;
   /**
+   * `state_version` of `gameState`. The client uses it as the first cloud
+   * save's CAS base, so that save needs no extra state GET.
+   */
+  stateVersion: number | null;
+  /**
    * Migration 079: when auth-wins-archive-guest policy archived a guest
    * at sign-in, this id points to the recoverable snapshot row in
    * `guest_state_archive`. Optional field; absent when no archive happened.
@@ -88,6 +95,17 @@ export interface BootstrapConflictPayload {
    */
   survivingUserId?: string | null;
   archivedGuestId?: string | null;
+  /** ACCOUNT_PROGRESS_CONFLICT only: what each side holds (null = unknown). */
+  authProgress?: ConflictProgressSummary | null;
+  guestProgress?: ConflictProgressSummary | null;
+}
+
+/** Read-only summary of one side's save, shown on the choice screen. */
+export interface ConflictProgressSummary {
+  money: number;
+  totalMoneyEarned: number;
+  buildingsCount: number;
+  gameTick: number;
 }
 
 export type BootstrapResult =
@@ -121,7 +139,17 @@ export interface BootstrapServiceArgs {
    * For backward compat we accept any value here and forward it through.
    */
   mergePolicy?: UpgradePolicy;
+  /**
+   * Explicit player choice from the ACCOUNT_PROGRESS_CONFLICT screen.
+   * 'keep_auth' keeps the signed-in account's progress and releases this
+   * device's guest binding (migration 105). Only honoured on the
+   * authenticated path; the RPC refuses unless the device is really in the
+   * conflict shape, so a fresh auth account can never discard guest progress.
+   */
+  conflictResolution?: ConflictResolution | null;
 }
+
+export type ConflictResolution = "keep_auth" | "keep_guest";
 
 // ─── Entry point ───────────────────────────────────────────────────────
 
@@ -183,8 +211,8 @@ async function runGuestBootstrap(
     };
   }
 
-  const gameState = await loadBootstrapGameState(row.user_id);
-  if (!gameState) {
+  const loaded = await loadBootstrapGameState(row.user_id);
+  if (!loaded) {
     return { kind: "recovery_required" };
   }
 
@@ -198,7 +226,8 @@ async function runGuestBootstrap(
       source: row.is_new_user ? "fresh" : "deviceId",
       hasGameState: row.has_game_state,
       needsStateLoad: false,
-      gameState,
+      gameState: loaded.gameState,
+      stateVersion: loaded.stateVersion,
     },
   };
 }
@@ -230,6 +259,45 @@ async function runAuthenticatedBootstrap(
     };
   }
 
+  // 1b. Explicit conflict resolution chosen by the player. Runs before
+  //     the upgrade so the superseded guest binding is no longer seen.
+  let resolvedArchiveReceiptId: string | null = null;
+  if (
+    args.conflictResolution === "keep_auth" ||
+    args.conflictResolution === "keep_guest"
+  ) {
+    const choice = args.conflictResolution;
+    const resolved =
+      choice === "keep_auth"
+        ? await callResolveConflictKeepAuth({ authUserId, deviceId })
+        : await callResolveConflictKeepGuest({ authUserId, deviceId });
+    if (!resolved.ok) return mapRpcError(resolved.errorCode);
+    const row = resolved.row;
+    if (row.status === "OK_KEPT_AUTH" || row.status === "OK_KEPT_GUEST") {
+      if ("archive_receipt_id" in row) {
+        resolvedArchiveReceiptId = row.archive_receipt_id ?? null;
+      }
+      console.info(
+        "[bootstrap] account progress conflict resolved",
+        JSON.stringify({
+          choice,
+          auth_user_id: authUserId,
+          guest_user_id: row.archived_guest_id,
+          archive_receipt_id: resolvedArchiveReceiptId,
+          device_id: deviceId,
+        }),
+      );
+    } else if (row.status !== "OK_NO_GUEST" && row.status !== "NOT_IN_CONFLICT") {
+      // NOT_IN_CONFLICT / OK_NO_GUEST: nothing changed, fall through to the
+      // normal upgrade (which moves guest progress to a fresh auth account).
+      // Everything else fails closed with the RPC's own error code.
+      const code = row.error_code;
+      return mapRpcError(
+        code && code !== "NOT_IN_CONFLICT" ? code : "INTERNAL_BOOTSTRAP_ERROR",
+      );
+    }
+  }
+
   // 2. Evaluate upgrade eligibility. Migration 079 controls how an
   //    active_guest binding is resolved against the auth user's existing
   //    progress. The merge policy is forwarded from the caller:
@@ -248,20 +316,94 @@ async function runAuthenticatedBootstrap(
     policy: args.mergePolicy,
   });
   if (!upgradeRes.ok) return mapRpcError(upgradeRes.errorCode);
-  const upgradeRow = upgradeRes.row;
+  let upgradeRow = upgradeRes.row;
+
+  // 2b. Automatic merge when the account holds no real progress. The live
+  //     upgrade RPC treats ANY existing account state row as progress, so a
+  //     Google/GitHub account whose row is an untouched placeholder (money 0
+  //     or starting money, nothing built/earned/researched) blocked every
+  //     guest from carrying their progress over. The keep_guest RPC re-checks
+  //     emptiness under the same row locks and moves the guest's progress
+  //     onto the account (the empty row is archived, so this is recoverable).
+  //     If the account does have progress, nothing changes and the player
+  //     gets the explicit choice screen below.
+  //     Fail soft: if the RPC is unavailable (migration 105 not applied yet)
+  //     we still return the 409 conflict, never a 500.
+  if (isAccountProgressConflict(upgradeRow)) {
+    const auto = await callResolveConflictKeepGuest({
+      authUserId,
+      deviceId,
+      onlyIfAuthEmpty: true,
+    });
+    if (auto.ok && auto.row.status === "OK_KEPT_GUEST") {
+      console.info(
+        "[bootstrap] empty account received guest progress on sign-in",
+        JSON.stringify({
+          auth_user_id: authUserId,
+          guest_user_id: auto.row.archived_guest_id,
+          archive_receipt_id: auto.row.archive_receipt_id,
+          device_id: deviceId,
+        }),
+      );
+      // No "previous progress archived" banner here: the replaced row
+      // was empty by definition.
+      const again = await callUpgradeGuestToAuth({
+        authUserId,
+        deviceId,
+        policy: args.mergePolicy,
+      });
+      if (!again.ok) return mapRpcError(again.errorCode);
+      upgradeRow = again.row;
+    } else if (!auto.ok) {
+      console.warn(
+        "[bootstrap] automatic empty-account merge unavailable; returning conflict",
+        auto.message,
+      );
+    }
+  }
   const upgradeErr = rowErrorCode(upgradeRow);
 
   // EXPLICIT_CONFLICT: surface the 409 (only triggered for opt-in users
   // who set profiles.auth_merge_policy='explicit_conflict'). The default
   // 'auth_wins_archive_guest' policy auto-archives and returns
   // 'OK_ARCHIVED_GUEST' below — never the CONFLICT branch.
-  if (upgradeRow.status === "CONFLICT") {
+  //
+  // The live RPC reports conflicts with status AND error_code set to
+  // 'ACCOUNT_PROGRESS_CONFLICT' / 'DEVICE_BOUND_TO_OTHER_USER' (the legacy
+  // status was 'CONFLICT'). Both must reach the client as a 409 conflict;
+  // before this mapping they fell through to rowErrorCode -> 500
+  // INTERNAL_BOOTSTRAP_ERROR and the player saw an endless "retry" screen.
+  if (isAccountProgressConflict(upgradeRow)) {
+    // Both sides really hold progress: the player chooses (keep account /
+    // use this device's guest progress). Send a small read-only summary of
+    // each side so the choice is informed.
+    const [authProgress, guestProgress] = await Promise.all([
+      loadProgressSummary(authUserId),
+      upgradeRow.archived_guest_id
+        ? loadProgressSummary(upgradeRow.archived_guest_id)
+        : Promise.resolve(null),
+    ]);
     return {
       kind: "conflict",
       conflict: {
         reason: "ACCOUNT_PROGRESS_CONFLICT",
         survivingUserId: upgradeRow.surviving_user_id,
         archivedGuestId: upgradeRow.archived_guest_id,
+        authProgress,
+        guestProgress,
+      },
+    };
+  }
+  if (
+    upgradeRow.status === "DEVICE_BOUND_TO_OTHER_USER" ||
+    upgradeRow.error_code === "DEVICE_BOUND_TO_OTHER_USER"
+  ) {
+    return {
+      kind: "conflict",
+      conflict: {
+        reason: "DEVICE_BOUND_TO_OTHER_USER",
+        survivingUserId: null,
+        archivedGuestId: null,
       },
     };
   }
@@ -277,7 +419,9 @@ async function runAuthenticatedBootstrap(
     upgradeRow.archived_guest_id
   ) {
     console.info(
-      "[bootstrap] guest archived on sign-in",
+      // Live RPC: OK_ARCHIVED_GUEST means the guest's progress row was
+      // moved onto the fresh auth account (nothing is archived).
+      "[bootstrap] guest progress moved to auth account on sign-in",
       JSON.stringify({
         archived_guest_id: upgradeRow.archived_guest_id,
         auth_user_id: authUserId,
@@ -321,8 +465,8 @@ async function runAuthenticatedBootstrap(
     if (repairErr) return mapRpcError(repairErr);
   }
 
-  const gameState = await loadBootstrapGameState(authUserId);
-  if (!gameState) {
+  const loaded = await loadBootstrapGameState(authUserId);
+  if (!loaded) {
     return { kind: "recovery_required" };
   }
 
@@ -341,6 +485,11 @@ async function runAuthenticatedBootstrap(
   //    upgrade returns OK_NO_GUEST but a different auth user already
   //    owns an authenticated_association for this device, we
   //    surface the conflict.
+  // NOTE (2026-12-03): the live RPC reports the no-guest case as
+  // OK_CREATED / OK_EXISTING, never OK_NO_GUEST, so this check is currently
+  // inert. It is deliberately NOT widened: sign-out preserves the previous
+  // account's authenticated_association, so enabling it would lock a second
+  // account out of a shared browser. Product decision pending.
   if (upgradeRow.status === "OK_NO_GUEST") {
     // L3 audit fix: use the cookie-aware anon client (createClient)
     // which is the per-request client. The service-role client
@@ -381,13 +530,16 @@ async function runAuthenticatedBootstrap(
       source: "auth",
       hasGameState,
       needsStateLoad: false,
-      gameState,
+      gameState: loaded.gameState,
+      stateVersion: loaded.stateVersion,
       // Migration 079: surface the archive receipt when auth-wins-archive-guest
       // policy archived a guest at sign-in. UI can render a one-time banner.
+      // Explicit keep_guest: the account's replaced progress snapshot id.
       archiveReceiptId:
-        upgradeRow.status === "OK_ARCHIVED_GUEST"
+        resolvedArchiveReceiptId ??
+        (upgradeRow.status === "OK_ARCHIVED_GUEST"
           ? upgradeRow.archive_receipt_id
-          : null,
+          : null),
       archivedGuestId:
         upgradeRow.status === "OK_ARCHIVED_GUEST"
           ? upgradeRow.archived_guest_id
@@ -424,8 +576,8 @@ async function runSignOutToGuest(
     };
   }
 
-  const gameState = await loadBootstrapGameState(row.guest_user_id);
-  if (!gameState) {
+  const loaded = await loadBootstrapGameState(row.guest_user_id);
+  if (!loaded) {
     return { kind: "recovery_required" };
   }
 
@@ -440,18 +592,30 @@ async function runSignOutToGuest(
       source: "sign_out_to_guest",
       hasGameState: row.has_game_state,
       needsStateLoad: false,
-      gameState,
+      gameState: loaded.gameState,
+      stateVersion: loaded.stateVersion,
     },
   };
 }
 
+interface BootstrapGameState {
+  gameState: ServerGameData;
+  /** `server_game_state.state_version` of the row the state was built from. */
+  stateVersion: number | null;
+}
+
 async function loadBootstrapGameState(
   userId: string,
-): Promise<ServerGameData | null> {
+): Promise<BootstrapGameState | null> {
   try {
     const stateRow = await loadServerGameStateLite(userId);
     if (!stateRow) return null;
-    return await buildCompleteFullStateForServerRow(stateRow);
+    const gameState = await buildCompleteFullStateForServerRow(stateRow);
+    const version = Number(stateRow.state_version);
+    return {
+      gameState,
+      stateVersion: Number.isFinite(version) && version >= 0 ? version : null,
+    };
   } catch (error) {
     console.error("[bootstrap] failed to load server game state:", error);
     return null;
@@ -467,6 +631,43 @@ async function resolveSessionUserId(): Promise<string | null> {
     if (error || !data.user) return null;
     return data.user.id;
   } catch {
+    return null;
+  }
+}
+
+// ─── Conflict helpers ──────────────────────────────────────────────────
+
+function isAccountProgressConflict(row: UpgradeGuestToAuthRow): boolean {
+  return (
+    row.status === "CONFLICT" ||
+    row.status === "ACCOUNT_PROGRESS_CONFLICT" ||
+    row.error_code === "ACCOUNT_PROGRESS_CONFLICT"
+  );
+}
+
+/**
+ * Read-only summary of one side of an ACCOUNT_PROGRESS_CONFLICT for the
+ * choice screen. Returns null (screen shows "unknown") on any read error —
+ * the summary is informational and must never turn a 409 into a 500.
+ */
+async function loadProgressSummary(
+  userId: string,
+): Promise<ConflictProgressSummary | null> {
+  try {
+    const row = await loadServerGameStateLite(userId);
+    if (!row) return null;
+    const money = Number(row.money);
+    const totalMoneyEarned = Number(row.total_money_earned);
+    const buildingsCount = Number(row.buildings_count);
+    const gameTick = Number(row.game_tick);
+    if (
+      ![money, totalMoneyEarned, buildingsCount, gameTick].every(Number.isFinite)
+    ) {
+      return null;
+    }
+    return { money, totalMoneyEarned, buildingsCount, gameTick };
+  } catch (error) {
+    console.warn("[bootstrap] conflict progress summary unavailable:", error);
     return null;
   }
 }

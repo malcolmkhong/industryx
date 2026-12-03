@@ -98,19 +98,12 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(url)
     }
 
-    const adminUids = (process.env.ADMIN_UIDS || '')
-      .split(',')
-      .map((uid) => uid.trim())
-      .filter(Boolean)
-
-    if (adminUids.includes(user.id)) {
-      return supabaseResponse
-    }
-
+    // Admin identity comes ONLY from the admin_users table (via the
+    // is_game_admin() RPC). No env-var fallback; any error fails closed.
     let isDbAdmin: boolean
     try {
-      const { data } = await supabase.rpc('is_game_admin')
-      isDbAdmin = data === true
+      const { data, error } = await supabase.rpc('is_game_admin')
+      isDbAdmin = !error && data === true
     } catch {
       isDbAdmin = false
     }

@@ -7,13 +7,12 @@
 // (not signInAnonymously), so the auth.users.is_anonymous column is FALSE
 // even for what we semantically consider guests. The profiles.is_guest
 // column is the source of truth: it is set to true by the
-// handle_new_user() trigger reading user_metadata.is_anonymous, and it is
-// cleared by the confirm-link route when the user binds to OAuth (auth-wins).
+// handle_new_user() trigger reading user_metadata.is_anonymous.
 //
 // Lifecycle:
-//   1. quickstart creates anon user         → profile.is_guest = true   (gated)
-//   2. user binds OAuth (confirm-link)     → profile.is_guest = false  (unlocked)
-//   3. archiveGuestProfile runs on GUEST   → GUEST profile.is_guest=false (audit shell)
+//   1. bootstrap creates the guest user     → profile.is_guest = true   (gated)
+//   2. user signs in with OAuth             → the OAuth account (is_guest = false)
+//      takes over the guest's progress in /api/auth/bootstrap.
 
 import { getDbClient } from '@/lib/db/access';
 
@@ -31,7 +30,7 @@ export async function getUserGuestStatus(
   }
 
   // Check profiles.is_guest (set by handle_new_user trigger from
-  // user_metadata.is_anonymous; cleared by confirm-link's archiveGuestProfile).
+  // user_metadata.is_anonymous).
   // This is reliable across both signInAnonymously and admin.createUser paths.
   const { data: profile, error: profileErr } = await supabase
     .from("profiles")

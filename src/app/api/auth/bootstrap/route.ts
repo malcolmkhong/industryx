@@ -5,9 +5,10 @@
  * AUTH_ORCHESTRATOR_REDESIGN_PLAN.md §4 step 7.
  *
  * Replaces the legacy split between /api/auth/guest/quickstart,
- * /api/auth/device/register, /api/auth/identity/link, /api/auth/identity/confirm-link.
- * Those endpoints remain (PR 4) as thin wrappers that delegate here so existing
- * callers continue to compile during the migration.
+ * /api/auth/device/register and the removed merge routes
+ * (/api/auth/identity/link, /api/auth/identity/confirm-link,
+ * /api/auth/guest/migrate). Guest → account progress merge happens here
+ * (upgrade_guest_to_auth / resolve_account_progress_conflict_*).
  *
  * Request body:
  *   {
@@ -39,6 +40,7 @@ import { logRequestIp } from "@/app/api/auth/_shared/request-ip-log-helper";
 import {
   runBootstrap,
   type BootstrapResult,
+  type ConflictProgressSummary,
 } from "@/lib/auth/server/bootstrapService.server";
 import { type UpgradePolicy } from "@/lib/db/auth/bootstrapRpcs.server";
 
@@ -53,6 +55,11 @@ interface BootstrapRequestBody {
    * to 'auth_wins_archive_guest' if omitted. Forwarded to the upgrade RPC.
    */
   mergePolicy?: UpgradePolicy;
+  /**
+   * Player's explicit choice on the ACCOUNT_PROGRESS_CONFLICT screen.
+   * Only 'keep_auth' / 'keep_guest' are accepted; anything else is ignored.
+   */
+  conflictResolution?: unknown;
 }
 
 interface BootstrapResponseBody {
@@ -66,11 +73,15 @@ interface BootstrapResponseBody {
   hasGameState?: boolean;
   needsStateLoad?: boolean;
   gameState?: Record<string, unknown>;
+  stateVersion?: number | null;
   conflictReason?: string;
   survivingUserId?: string | null;
   archivedGuestId?: string | null;
   /** Migration 079: archive receipt id from the recoverable snapshot row. */
   archiveReceiptId?: string | null;
+  /** ACCOUNT_PROGRESS_CONFLICT: read-only summary of each side's save. */
+  authProgress?: ConflictProgressSummary | null;
+  guestProgress?: ConflictProgressSummary | null;
 }
 
 // ─── Handler ────────────────────────────────────────────────────────────
@@ -129,11 +140,18 @@ export async function POST(request: NextRequest) {
 
     logRequestIp(request, "/api/auth/bootstrap", null);
 
+    const conflictResolution =
+      body.conflictResolution === "keep_auth" ||
+      body.conflictResolution === "keep_guest"
+        ? body.conflictResolution
+        : null;
+
     const result = await runBootstrap({
       deviceId,
       fingerprintHash,
       previousAuthUserId,
       ...(mergePolicy ? { mergePolicy } : {}),
+      ...(conflictResolution ? { conflictResolution } : {}),
     });
 
     return bootstrapResultToResponse(result);
@@ -183,6 +201,8 @@ function bootstrapResultToResponse(result: BootstrapResult): NextResponse {
           hasGameState: r.hasGameState,
           needsStateLoad: r.needsStateLoad,
           gameState: r.gameState as unknown as Record<string, unknown>,
+          // CAS base for the client's first cloud save (no extra GET).
+          stateVersion: r.stateVersion,
           // Migration 079: surface archive metadata to the client so the
           // UI can render a one-time "previous progress was archived"
           // banner. Both fields are null when no archive happened.
@@ -204,6 +224,8 @@ function bootstrapResultToResponse(result: BootstrapResult): NextResponse {
           conflictReason: result.conflict.reason,
           survivingUserId: result.conflict.survivingUserId,
           archivedGuestId: result.conflict.archivedGuestId,
+          authProgress: result.conflict.authProgress ?? null,
+          guestProgress: result.conflict.guestProgress ?? null,
         } satisfies BootstrapResponseBody,
         { status: 409 },
       );

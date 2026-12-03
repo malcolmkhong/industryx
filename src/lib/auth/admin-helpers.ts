@@ -8,31 +8,25 @@
  *   - canWrite() and hasRole() are pure functions, unchanged.
  */
 
+import { NextResponse } from "next/server";
 import type { AdminUser } from "@/lib/auth/admin";
+import { getAdminRoleByUserId } from "@/lib/db/admin/admins";
 import {
-  getAdminRoleByUserId,
-  isAdminUserIdInEnv,
-} from "@/lib/db/admin/admins";
-import { logAdminAction } from "@/lib/db/admin/adminActions";
+  logAdminAction,
+  AdminAuditLogError,
+  isAdminAuditLogError,
+} from "@/lib/db/admin/adminActions";
 
 /**
  * Get the role of an admin user from the admin_users table.
- * Falls back to checking ADMIN_UIDS env var for super_admin status.
- *
- * Behavior preserved exactly from pre-migration:
+ * Admin identity comes ONLY from the admin_users table (fail closed):
  *   - If admin_users row has a role → return it
- *   - Else if userId is in ADMIN_UIDS env → return "super_admin"
  *   - Else → return "viewer" (default for safety)
  */
 export async function getAdminRole(admin: AdminUser): Promise<string> {
   const role = await getAdminRoleByUserId(admin.id);
   if (role) {
     return role;
-  }
-
-  // If not in DB but in ADMIN_UIDS, assume super_admin
-  if (isAdminUserIdInEnv(admin.id)) {
-    return "super_admin";
   }
 
   // Default to viewer for safety
@@ -60,7 +54,41 @@ export function hasRole(role: string, required: 'viewer' | 'admin' | 'super_admi
   return (hierarchy[role] ?? 0) >= (hierarchy[required] ?? 0);
 }
 
+/**
+ * Non-success response for an admin mutation whose audit row could not be
+ * written. The mutation may already be applied, so the response says so;
+ * it never reports success. The DB error is logged server-side only.
+ */
+export function adminAuditFailureResponse(err: AdminAuditLogError): NextResponse {
+  return NextResponse.json(
+    {
+      success: false,
+      error: "Audit log write failed — action not confirmed",
+      code: err.code,
+      actionType: err.actionType,
+    },
+    { status: 500 },
+  );
+}
+
+/**
+ * Run an audit write; return null on success or the non-success response
+ * when the audit row could not be written. For routes without a
+ * surrounding try/catch. Non-audit errors are rethrown.
+ */
+export async function auditOrFailure(
+  write: () => Promise<void>,
+): Promise<NextResponse | null> {
+  try {
+    await write();
+    return null;
+  } catch (err) {
+    if (isAdminAuditLogError(err)) return adminAuditFailureResponse(err);
+    throw err;
+  }
+}
+
 // Re-export logAdminAction from @/lib/db/admin/adminActions so existing
 // imports `import { logAdminAction } from '@/lib/auth/admin-helpers'`
 // continue to work unchanged.
-export { logAdminAction };
+export { logAdminAction, AdminAuditLogError, isAdminAuditLogError };

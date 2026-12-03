@@ -28,6 +28,25 @@ import {
 // This is the fix the [AuthAPI] /api/auth/session/me 401 path needs.
 // ─────────────────────────────────────────────────────────────────────
 
+/**
+ * Same-origin path for the post-login redirect. The redirect is built as
+ * `${origin}${next}`, so a `next` of `@evil.com`, `//evil.com` or
+ * `\\evil.com` would send the freshly signed-in player to another host
+ * (open redirect). Only absolute single-slash paths are accepted.
+ */
+function safeNextPath(next: string | null): string {
+  if (!next) return "/";
+  if (!next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) {
+    return "/";
+  }
+  for (const ch of next) {
+    // Control characters / backslashes can be normalised into a host by
+    // browsers; refuse them outright.
+    if (ch === "\\" || ch.charCodeAt(0) < 0x20) return "/";
+  }
+  return next;
+}
+
 export async function GET(request: NextRequest) {
   // A7 (REAL-DEFECT-A7a): API-001 requires rate limiting on every
   // useful route. The OAuth code-exchange endpoint is unauthenticated
@@ -44,7 +63,7 @@ export async function GET(request: NextRequest) {
 
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
-  const next = searchParams.get("next") ?? "/";
+  const next = safeNextPath(searchParams.get("next"));
 
   if (!code) {
     return NextResponse.redirect(`${origin}/?auth=error`);

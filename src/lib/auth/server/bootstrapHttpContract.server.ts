@@ -31,6 +31,7 @@ export function bootstrapResultToHttpContract(
           hasGameState: ready.hasGameState,
           needsStateLoad: ready.needsStateLoad,
           gameState: ready.gameState as unknown as Record<string, unknown>,
+          stateVersion: ready.stateVersion,
           archiveReceiptId: ready.archiveReceiptId ?? null,
           archivedGuestId: ready.archivedGuestId ?? null,
         },
@@ -44,6 +45,8 @@ export function bootstrapResultToHttpContract(
           conflictReason: result.conflict.reason,
           survivingUserId: result.conflict.survivingUserId ?? null,
           archivedGuestId: result.conflict.archivedGuestId ?? null,
+          authProgress: result.conflict.authProgress ?? null,
+          guestProgress: result.conflict.guestProgress ?? null,
         },
       };
     case "recovery_required":

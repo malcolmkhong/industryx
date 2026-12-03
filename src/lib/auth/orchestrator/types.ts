@@ -51,6 +51,11 @@ export interface BootstrapRequestBody {
    * 'explicit_conflict' for users who opted into the legacy 409 prompt.
    */
   mergePolicy?: "auth_wins_archive_guest" | "explicit_conflict";
+  /**
+   * Explicit choice from the ACCOUNT_PROGRESS_CONFLICT screen: keep the
+   * signed-in account's progress and release this device's guest binding.
+   */
+  conflictResolution?: "keep_auth" | "keep_guest";
 }
 
 /**
@@ -69,6 +74,8 @@ export type BootstrapResponseBody =
       hasGameState: boolean;
       needsStateLoad: boolean;
       gameState?: Record<string, unknown>;
+      /** `state_version` of `gameState` (first-save CAS base). */
+      stateVersion?: number | null;
       /**
        * Migration 079: when the default 'auth_wins_archive_guest' policy
        * archived guest progress at sign-in, this id points to the
@@ -83,6 +90,9 @@ export type BootstrapResponseBody =
       conflictReason: string;
       survivingUserId: string | null;
       archivedGuestId: string | null;
+      /** ACCOUNT_PROGRESS_CONFLICT only: what each side holds. */
+      authProgress?: ConflictProgressSummary | null;
+      guestProgress?: ConflictProgressSummary | null;
     }
   | {
       code: "STATE_RECOVERY_REQUIRED";
@@ -117,6 +127,7 @@ export interface BootstrapReadyResult {
   hasGameState: boolean;
   needsStateLoad: boolean;
   gameState?: Record<string, unknown>;
+  stateVersion?: number | null;
   /** Migration 079: archive receipt id (recoverable guest snapshot). */
   archiveReceiptId?: string | null;
   archivedGuestId?: string | null;
@@ -127,6 +138,16 @@ export interface BootstrapConflictResult {
   reason: "DEVICE_BOUND_TO_OTHER_USER" | "ACCOUNT_PROGRESS_CONFLICT";
   survivingUserId: string | null;
   archivedGuestId: string | null;
+  authProgress?: ConflictProgressSummary | null;
+  guestProgress?: ConflictProgressSummary | null;
+}
+
+/** Read-only summary of one side of an ACCOUNT_PROGRESS_CONFLICT. */
+export interface ConflictProgressSummary {
+  money: number;
+  totalMoneyEarned: number;
+  buildingsCount: number;
+  gameTick: number;
 }
 
 export interface BootstrapRecoveryResult {
@@ -294,6 +315,8 @@ export interface AuthOrchestratorBootstrapDeps {
     isNewUser: boolean;
     needsStateLoad: boolean;
     gameState?: Record<string, unknown>;
+    /** Server `state_version` of `gameState`, when known. */
+    stateVersion?: number | null;
   }) => void | Promise<void>;
 
   /**
