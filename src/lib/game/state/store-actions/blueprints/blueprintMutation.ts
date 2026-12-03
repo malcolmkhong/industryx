@@ -17,13 +17,8 @@ import type {
   BuildingType,
   TransportType,
 } from "../../../shared/types/types";
-import { BUILDING_DEFS } from "../../../config/configCache";
+// `loadBlueprint` is server-authoritative (`load_blueprint` action).
 import { generateId } from "../../../shared/utils/generateId";
-import {
-  getBuildingCost,
-  isBuildingUnlocked,
-} from "../../../shared/utils/costCalculator";
-import { getMegaProjectBonus } from "../../../shared/utils/gameMath";
 import type { SetFn, GetFn } from "../_actionTypes";
 import {
   deserializeBlueprint,
@@ -75,7 +70,10 @@ export function createBlueprintMutationActions(
       effects.notifySaved(name);
     },
 
-    loadBlueprint: (id: string) => {
+    // SEC-001: the server prices, unlock-checks and places every building
+    // (`load_blueprint` reuses the build validator). The client only sends
+    // the `{ type, count }` targets and applies the corrected state.
+    loadBlueprint: async (id: string) => {
       const state = get();
       const blueprint = state.blueprints.find((bp) => bp.id === id);
       if (!blueprint) {
@@ -83,68 +81,49 @@ export function createBlueprintMutationActions(
         return;
       }
 
-      let builtCount = 0;
-      let skippedCount = 0;
-      blueprint.buildings.forEach((bpBuilding) => {
-        const currentCount = state.buildings.filter(
-          (b) => b.type === bpBuilding.type,
-        ).length;
-        const needed = bpBuilding.count - currentCount;
+      const requested = blueprint.buildings.reduce((sum, bp) => {
+        const current = state.buildings.filter((b) => b.type === bp.type).length;
+        return sum + Math.max(0, bp.count - current);
+      }, 0);
+      if (requested === 0) {
+        effects.notifyLoaded(blueprint.name, 0, 0);
+        return;
+      }
 
-        for (let i = 0; i < needed; i++) {
-          const def = BUILDING_DEFS[bpBuilding.type];
-          if (!def) {
-            skippedCount++;
-            continue;
-          }
+      const validation = await import("../../../actions/client/actionValidator").then((m) =>
+        m.validateActionWithServer(
+          "load_blueprint",
+          {
+            buildings: blueprint.buildings.map((b) => ({ type: b.type, count: b.count })),
+          },
+          generateId(),
+        ),
+      );
+      if (!validation.approved) {
+        effects.notifyLoadRejected(blueprint.name, validation.error);
+        return;
+      }
 
-          const cost = getBuildingCost(
-            bpBuilding.type,
-            currentCount + i,
-            getMegaProjectBonus(state.megaProjects, "buildingCostReduction"),
-          );
-          if (state.money < cost) {
-            skippedCount++;
-            continue;
-          }
+      const corrected = validation.correctedState;
+      const serverBuildings = corrected?.buildings;
+      if (
+        !Array.isArray(serverBuildings) ||
+        typeof corrected?.money !== "number" ||
+        !corrected.resources ||
+        !corrected.stats
+      ) {
+        effects.notifyLoadRejected(blueprint.name, "server did not confirm the result");
+        return;
+      }
 
-          if (
-            !isBuildingUnlocked(
-              bpBuilding.type,
-              state.completedResearch,
-              state.prestigeState,
-            )
-          ) {
-            skippedCount++;
-            continue;
-          }
-
-          const building: BuildingInstance = {
-            id: generateId(),
-            type: bpBuilding.type,
-            level: 1,
-            active: true,
-            efficiency: 1,
-            placedAt: state.gameTick,
-          };
-
-          state.money -= cost;
-          state.buildings = [...state.buildings, building];
-          state.stats = {
-            ...state.stats,
-            factoriesBuilt: state.stats.factoriesBuilt + 1,
-          };
-          builtCount++;
-        }
-      });
-
+      const built = Math.max(0, serverBuildings.length - get().buildings.length);
       set({
-        money: state.money,
-        buildings: state.buildings,
-        stats: state.stats,
+        money: corrected.money,
+        buildings: serverBuildings as BuildingInstance[],
+        resources: corrected.resources as typeof state.resources,
+        stats: corrected.stats as typeof state.stats,
       });
-
-      effects.notifyLoaded(blueprint.name, builtCount, skippedCount);
+      effects.notifyLoaded(blueprint.name, built, Math.max(0, requested - built));
     },
 
     deleteBlueprint: (id: string) => {

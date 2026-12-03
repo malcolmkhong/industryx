@@ -52,6 +52,7 @@ export {
   validateCollectPayoutAction,
   validateClaimQuestAction,
 } from "./validators/quests";
+export { validateSetPayoutAutoCollectAction } from "./validators/payoutConfig";
 export { validateClaimDailyReward } from "./validators/rewards";
 export { applyClaimDailyRewardMutation } from "./mutators/rewards";
 export { validateFulfillContractAction } from "./validators/contracts";
@@ -65,3 +66,12 @@ export {
   validateStartDroneMissionAction,
 } from "./validators/drones";
 export { validatePrestigeAction } from "./validators/prestige";
+export {
+  validateBuyDroneAction,
+  validateUpgradeDroneAction,
+} from "./validators/droneFleet";
+export { validateLoadBlueprintAction } from "./validators/blueprint";
+export {
+  validateContributeMegaProjectAction,
+  validateStartMegaProjectAction,
+} from "./validators/megaProjects";

@@ -46,9 +46,16 @@ export function applyBuildMutation(
     }
   }
 
+  // Persistent stat: stats is server-owned (sync no longer accepts it), so
+  // the factoriesBuilt counter must be bumped here, not on the client.
+  const stats = state.stats;
+
   return {
     buildings: nextBuildings as unknown as BuildingInstance[],
     money: nextMoney,
     resources: nextResources as unknown as Record<ResourceType, number>,
+    ...(stats
+      ? { stats: { ...stats, factoriesBuilt: (Number(stats.factoriesBuilt) || 0) + 1 } }
+      : {}),
   };
 }

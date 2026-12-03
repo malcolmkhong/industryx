@@ -30,7 +30,9 @@ import { buildMultipliersServer } from '../production/engine/serverEngine.server
  * match the client's production pipeline when running with the same config.
  *
  * @param gameState - The player's current game state
- * @param elapsedTicks - How many ticks have passed since the last validation
+ * @param elapsedTicks - How many ticks have passed since the baseline snapshot
+ * @param options.baselineMoney - Server-owned money at the start of the window
+ *   (defaults to 0). Result = baselineMoney + max earnable over elapsedTicks.
  * @param config - Game configuration (buildings, research, weather, workers, etc.)
  * @returns The theoretical maximum money the player could have legitimately earned
  */
@@ -38,8 +40,16 @@ export function computeMaxPossibleMoney(
   gameState: ServerGameData,
   elapsedTicks: number,
   config: GameConfig,
+  options: { baselineMoney?: number } = {},
 ): number {
-  if (elapsedTicks <= 0) return gameState.money;
+  // The bound MUST be anchored on a server-owned baseline (e.g. money at the
+  // previous validated snapshot), never on the money under test: anchoring
+  // on `gameState.money` made `money > max` a tautology (audit A6 / T7).
+  const baselineMoney = options.baselineMoney ?? 0;
+  if (!Number.isFinite(baselineMoney) || baselineMoney < 0) {
+    throw new Error('computeMaxPossibleMoney: baselineMoney must be a finite, non-negative number');
+  }
+  if (elapsedTicks <= 0) return baselineMoney;
 
   // Build server-side multiplier cache using the GameConfig (Supabase-loaded).
   // This cache includes gameDefs (buildings + workers) so computeProduction,
@@ -85,5 +95,5 @@ export function computeMaxPossibleMoney(
   // tick-alignment edge cases, and payout-cycle boundaries.
   const safetyMargin = 1.1;
 
-  return gameState.money + maxMoneyPerTick * elapsedTicks * safetyMargin;
+  return baselineMoney + maxMoneyPerTick * elapsedTicks * safetyMargin;
 }

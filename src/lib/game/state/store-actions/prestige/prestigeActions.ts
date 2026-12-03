@@ -4,6 +4,7 @@
 // queueMicrotask wrapper stays here so the UI doesn't wait.
 
 import { RANK_THRESHOLDS } from "../../../config/configCache";
+import { findRankForScore } from "../../../progression/rank/rankProgress";
 import { soundEngine } from "../../../audio/soundEngine";
 import { generateId } from "../../../shared/utils/generateId";
 import type { SetFn, GetFn } from "../_actionTypes";
@@ -65,10 +66,8 @@ export function createPrestigeActions(set: SetFn, get: GetFn) {
           state.stats.contractsCompleted * 50 +
           (finalPrestigeState.totalPrestiges - 1) * 500,
       );
-      const rankThreshold = [...RANK_THRESHOLDS]
-        .reverse()
-        .find((r) => score >= r.minScore);
-      const rankName = rankThreshold?.name ?? "Apprentice";
+      // Normalized (sorted) lookup — runtime config rows may be unordered.
+      const rankName = findRankForScore(score, RANK_THRESHOLDS)?.name ?? "Apprentice";
 
       // Generate corporation name
       const prefixes = [
@@ -103,7 +102,7 @@ export function createPrestigeActions(set: SetFn, get: GetFn) {
       set(corrected as Parameters<typeof set>[0]);
 
       soundEngine.play("levelUp", "events");
-      get().updateQuestProgress("prestige", 1);
+      // Quest progress is applied by the server for this action and arrives in the response (applyServerState).
 
       // Submit score to global leaderboard (fire-and-forget)
       // This runs after the state reset so the user doesn't wait

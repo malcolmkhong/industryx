@@ -7,8 +7,7 @@
  *
  * Iteration 1 of the Database Centralization migration (2026-06-20).
  * Migrated routes: /api/game/state/sync, /api/market/trades/execute, /api/game/state/offline-progress,
- *   /api/game/actions/legacy, /api/cron/validate-ticks, /api/auth/claim-guest,
- *   /api/auth/identity/link.
+ *   /api/game/actions/legacy, /api/cron/validate-ticks, /api/auth/claim-guest.
  *
  * Conventions (decided in Phase 2 of the audit):
  *   - All async functions return `Promise<T | null>` (null for not-found).
@@ -24,7 +23,6 @@
  *   - src/app/api/game/actions/legacy/route.ts         (2 call sites)
  *   - src/app/api/cron/validate-ticks/route.ts (1 call site)
  *   - src/app/api/auth/claim-guest/route.ts    (1 call site)
- *   - src/app/api/auth/identity/link/route.ts  (2 call sites)
  */
 
 import { getDbClient } from "@/lib/db/access";
@@ -142,14 +140,6 @@ export type ServerGameStateForAction = Pick<
   | "is_locked"
   | "lock_reason"
   | "cheat_flag_count"
->;
-
-/**
- * Narrow shape for the link-identity preview path.
- */
-export type ServerGameStateForPreview = Pick<
-  ServerGameStateRow,
-  "money" | "total_money_earned" | "buildings_count" | "game_tick" | "is_locked"
 >;
 
 /**
@@ -488,25 +478,6 @@ export async function loadServerGameStateForAction(
 }
 
 /**
- * Load only the fields needed for link-identity preview.
- */
-export async function loadServerGameStateForPreview(
-  userId: string,
-): Promise<ServerGameStateForPreview | null> {
-  const supabase = getDbClient();
-  if (!supabase) return null;
-
-  const { data, error } = await supabase
-    .from("server_game_state")
-    .select("money, total_money_earned, buildings_count, game_tick, is_locked")
-    .eq("user_id", userId)
-    .maybeSingle();
-
-  if (error) throw error;
-  return data as ServerGameStateForPreview | null;
-}
-
-/**
  * Load active players for the validate-ticks cron. Filters by
  * `last_tick_at > cutoffISO`. Returns an array (not a single row).
  */
@@ -678,26 +649,6 @@ export async function initializeGuestGameState(
     return null;
   }
   return data as ServerGameStateRow;
-}
-
-/**
- * Read just `game_tick` for a user. Used by /api/auth/guest/migrate to
- * detect "cloud state already exists — refuse migration".
- * Returns null if the user has no row OR the table is unavailable.
- */
-export async function getGameTick(userId: string): Promise<number | null> {
-  const supabase = getDbClient();
-  if (!supabase) return null;
-  const { data, error } = await supabase
-    .from("server_game_state")
-    .select("game_tick")
-    .eq("user_id", userId)
-    .maybeSingle();
-  if (error) {
-    console.error("[serverGameState] getGameTick failed:", error.message);
-    return null;
-  }
-  return data?.game_tick ?? null;
 }
 
 /**

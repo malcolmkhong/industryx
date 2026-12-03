@@ -83,7 +83,7 @@ export function createContractActions(set: SetFn, get: GetFn) {
         "success",
         `Contract fulfilled: ${contract.name}! +$${formatNumber(contract.reward.money)}`,
       );
-      get().updateQuestProgress("contract", 1);
+      // Quest progress is applied by the server for this action and arrives in the response (applyServerState).
     },
   };
 }

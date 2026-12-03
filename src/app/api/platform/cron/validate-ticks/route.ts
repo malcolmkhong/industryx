@@ -11,16 +11,28 @@
 // ============================================================================
 
 import { NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { getDbClient } from '@/lib/db/access';
 import { computeMaxPossibleMoney } from "@/lib/game/server-time/serverTickValidator";
 import { DEFAULT_BALANCE_SUBSET, type GameConfig } from "@/lib/game/config/config";
 import type { ServerGameData } from "@/lib/game/shared/types/types";
 import { checkRateLimit, RATE_LIMITS } from "@/lib/auth/rateLimiter";
+import { requireCronSecret } from "@/lib/auth/cronAuth.server";
+import { getServerNowISO } from "@/lib/auth/serverTime";
 import { logActionAsync } from "@/lib/auth/gameStateValidator";
 import {
   loadActivePlayersSince,
   loadFullStateForUser,
+  type ServerGameStateForCron,
 } from "@/lib/db/game/serverGameState";
+import {
+  loadTickValidationBaselines,
+  recordTickValidationBaselines,
+  releaseCronLease,
+  tryAcquireCronLease,
+  type TickValidationBaseline,
+  type TickValidationBaselineUpdate,
+} from "@/lib/db/game/tickValidation";
 import { ensureConfigLoaded } from "@/lib/game/config/server/configLoader.server";
 import {
   BUILDING_DEFS,
@@ -211,22 +223,38 @@ function buildConfigFromCache(): GameConfig {
 
 // ─── Handlers ─────────────────────────────────────────────────────────────
 
+/** pg_cron runs every 30 min; a run never legitimately exceeds this. */
+const LEASE_JOB_NAME = "validate-ticks";
+const LEASE_TTL_SECONDS = 15 * 60;
+/** Players with a server tick inside this window are scanned. */
+const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
+/** Minimum baseline window before the money bound is evaluated. */
+const MIN_ELAPSED_TICKS = 10;
+/** SEC-010 allowed game speeds. */
+const ALLOWED_GAME_SPEEDS = new Set([1, 2, 5, 10]);
+
+interface PlayerCheckResult {
+  flagged: boolean;
+  baseline: TickValidationBaselineUpdate | null;
+}
+
 /**
  * POST — Run the tick validation cron job.
  *
- * Auth: Requires CRON_SECRET in Authorization header.
- * Rate-limited to prevent abuse.
+ * Auth: `Authorization: Bearer <CRON_SECRET>` via requireCronSecret
+ * (constant-time; 503 when unset, 401 when missing/wrong).
+ * Clock: Postgres now_iso() only (never the Node clock).
+ * Overlap: a run-level DB lease; a concurrent run is skipped, and when the
+ * lease RPC is unavailable (migration not applied) the run is skipped.
+ * Money bound: anchored on the server-owned baseline recorded by the
+ * previous run (tick_validation_baselines), never on the money under test.
  */
 export async function POST(request: Request): Promise<NextResponse> {
-  // ── 1. Auth check ──────────────────────────────────────────────────
-  const authHeader = request.headers.get("authorization");
-  const cronSecret = process.env.CRON_SECRET;
+  // ── 1. Auth check ─────────────────────────────────────────────────────
+  const authError = requireCronSecret(request);
+  if (authError) return authError;
 
-  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  // ── 2. Rate limiting ───────────────────────────────────────────────
+  // ── 2. Rate limiting ──────────────────────────────────────────────────
   const rateLimitResult = await checkRateLimit(
     "cron",
     RATE_LIMITS.sync,
@@ -234,11 +262,10 @@ export async function POST(request: Request): Promise<NextResponse> {
   );
   if (rateLimitResult) return rateLimitResult;
 
-  // ── 2.5 Config loader (fail-closed) ─────────────────────────────────
+  // ── 2.5 Config loader (fail-closed) ───────────────────────────────────
   // Bind Supabase config into configCache BEFORE running anti-cheat.
   // If Supabase is unreachable, ABORT the cron run — running anti-cheat
-  // against an empty cache (post data.ts deletion) would silently weaken
-  // detection (every building cost = 0 → no validator would ever flag).
+  // against an empty cache would silently weaken detection.
   const configLoad = await ensureConfigLoaded();
   if (!configLoad.ok) {
     console.error(
@@ -260,7 +287,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  // ── 3. Database client ─────────────────────────────────────────────
+  // ── 3. Database client ────────────────────────────────────────────────
   const supabase = getDbClient();
   if (!supabase) {
     return NextResponse.json(
@@ -269,118 +296,203 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  const startTime = Date.now();
+  // ── 3.5 Authoritative DB clock ────────────────────────────────────────
+  let nowMs: number;
   try {
-    // ── 4. Query active players (last_tick_at within 5 minutes) ──────
-    const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
-
-    let activePlayers;
-    try {
-      activePlayers = await loadActivePlayersSince(fiveMinAgo);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error("[Cron] validate-ticks: query error:", message);
-      return NextResponse.json(
-        { error: "Failed to query active players" },
-        { status: 500 },
-      );
-    }
-
-    if (activePlayers.length === 0) {
-      return NextResponse.json({
-        players_checked: 0,
-        flagged_count: 0,
-        duration_ms: Date.now() - startTime,
-      });
-    }
-
-    const playersChecked = activePlayers.length;
-
-    // ── 5. Build game config ───────────────────────────────
-    const config: GameConfig = buildConfigFromCache();
-
-    // ── 6. Phase 5.4 spot-check: cheap scan, lazy full_state for flagged ─
-    // The spot-check uses only scalar columns (no full_state fetch). Most
-    // players pass and never touch the heavy path. Only when a sanity check
-    // looks suspicious do we fetch the full state for a deep check.
-    //
-    // Sanity check: a player's money should be ≤ total_money_earned + a
-    // generous "unspent income" margin based on elapsed ticks × max RP/income.
-    // This catches 99% of cheats without needing the full game state.
-    const flagResults = await Promise.all(
-      activePlayers.map(async (player) => {
-        // Skip if money is not even a number
-        if (typeof player.money !== "number" || player.money < 0) {
-          // Defensive flag — negative money is always a bug or a cheat
-          await flagSuspicious(
-            supabase,
-            player.user_id,
-            player.money,
-            player.game_tick,
-            "negative_money",
-          );
-          return 1;
-        }
-
-        // Sanity: money > total_money_earned is impossible without selling.
-        // Selling only decreases money. So money > total_money_earned means
-        // either a bug or a cheat. Flag for deep check.
-        if (player.money > (player.total_money_earned ?? 0) * 1.5) {
-          // Fetch full state ONLY for this one user to run deep validation
-          const deep = await loadFullStateForUser(player.user_id);
-          if (!deep) return 1;
-          // Phase 13: full_state is pure ServerGameData. UI flags NEVER appear.
-          const state = deep.full_state as ServerGameData;
-          if (!state || typeof state.money !== "number") return 1;
-          const lastTickAt = new Date(player.last_tick_at).getTime();
-          const elapsedSeconds = (Date.now() - lastTickAt) / 1000;
-          const gameSpeed = player.game_speed || 1;
-          const elapsedTicks = Math.floor(elapsedSeconds * gameSpeed);
-          if (elapsedTicks < 10) return 1;
-          const maxPossible = computeMaxPossibleMoney(
-            state,
-            elapsedTicks,
-            config,
-          );
-          if (state.money > maxPossible) {
-            const ratio = state.money / Math.max(1, maxPossible);
-            const percentOver = Math.floor((ratio - 1) * 100);
-            const description =
-              `[gradual_money_inflation] Money ${state.money.toFixed(2)} exceeds ` +
-              `theoretical max ${maxPossible.toFixed(2)} by ${percentOver}% ` +
-              `over ${elapsedTicks} elapsed ticks.`;
-            await flagSuspicious(
-              supabase,
-              player.user_id,
-              state.money,
-              deep.game_tick,
-              "money_manipulation",
-              description,
-            );
-          }
-          return 1;
-        }
-
-        // No flag — clean. No full_state fetch needed.
-        return 0;
-      }),
+    nowMs = Date.parse(await getServerNowISO(supabase));
+  } catch (err) {
+    console.error("[Cron] validate-ticks: server time unavailable:", err);
+    return NextResponse.json(
+      { error: "Server time unavailable", players_checked: 0, flagged_count: 0 },
+      { status: 503 },
     );
-    const flaggedCount = flagResults.reduce((sum, count) => sum + count, 0);
+  }
+  if (!Number.isFinite(nowMs)) {
+    return NextResponse.json(
+      { error: "Server time unavailable", players_checked: 0, flagged_count: 0 },
+      { status: 503 },
+    );
+  }
 
+  // ── 3.6 Run-level lease (prevents overlapping runs double-flagging) ───
+  const holder = crypto.randomUUID();
+  const lease = await tryAcquireCronLease(supabase, LEASE_JOB_NAME, holder, LEASE_TTL_SECONDS);
+  if (lease === "held") {
+    console.warn("[Cron] validate-ticks: another run holds the lease; skipping.");
     return NextResponse.json({
-      players_checked: playersChecked,
-      flagged_count: flaggedCount,
-      duration_ms: Date.now() - startTime,
+      skipped: true,
+      reason: "run_in_progress",
+      players_checked: 0,
+      flagged_count: 0,
     });
+  }
+  if (lease === "unavailable") {
+    console.warn(
+      "[Cron] validate-ticks: run lease RPC unavailable (migration not applied?); " +
+        "skipping run to avoid duplicate flags.",
+    );
+    return NextResponse.json(
+      { skipped: true, reason: "lease_unavailable", players_checked: 0, flagged_count: 0 },
+      { status: 503 },
+    );
+  }
+
+  try {
+    return await runValidation(supabase, nowMs);
   } catch (err) {
     console.error("[Cron] validate-ticks: unexpected error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Internal error" },
       { status: 500 },
     );
+  } finally {
+    await releaseCronLease(supabase, LEASE_JOB_NAME, holder);
   }
 }
 
+async function runValidation(
+  supabase: SupabaseClient,
+  nowMs: number,
+): Promise<NextResponse> {
+  // ── 4. Query active players (last_tick_at within 5 minutes, DB clock) ──
+  const cutoffIso = new Date(nowMs - ACTIVE_WINDOW_MS).toISOString();
+
+  let activePlayers: ServerGameStateForCron[];
+  try {
+    activePlayers = await loadActivePlayersSince(cutoffIso);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[Cron] validate-ticks: query error:", message);
+    return NextResponse.json(
+      { error: "Failed to query active players" },
+      { status: 500 },
+    );
+  }
+
+  if (activePlayers.length === 0) {
+    return NextResponse.json({ players_checked: 0, flagged_count: 0 });
+  }
+
+  // ── 5. Build game config + load server-owned baselines ────────────────
+  const config: GameConfig = buildConfigFromCache();
+  const baselines = await loadTickValidationBaselines(
+    supabase,
+    activePlayers.map((p) => p.user_id),
+  );
+  if (baselines === null) {
+    console.warn(
+      "[Cron] validate-ticks: baselines unavailable (migration not applied?); " +
+        "money bound check skipped this run.",
+    );
+  }
+
+  // ── 6. Spot-check (scalar columns), deep check only for suspicious ────
+  const results = await Promise.all(
+    activePlayers.map((player) =>
+      checkPlayer(supabase, player, baselines, config, nowMs),
+    ),
+  );
+
+  const flaggedCount = results.filter((r) => r.flagged).length;
+  if (baselines !== null) {
+    const updates = results
+      .map((r) => r.baseline)
+      .filter((b): b is TickValidationBaselineUpdate => b !== null);
+    await recordTickValidationBaselines(supabase, updates);
+  }
+
+  return NextResponse.json({
+    players_checked: activePlayers.length,
+    flagged_count: flaggedCount,
+  });
+}
+
+async function checkPlayer(
+  supabase: SupabaseClient,
+  player: ServerGameStateForCron,
+  baselines: Map<string, TickValidationBaseline> | null,
+  config: GameConfig,
+  nowMs: number,
+): Promise<PlayerCheckResult> {
+  const money = player.money;
+  // Negative / non-finite money is always a bug or a cheat.
+  if (typeof money !== "number" || !Number.isFinite(money) || money < 0) {
+    const flagged = await flagSuspicious(
+      supabase,
+      player.user_id,
+      typeof money === "number" ? money : Number.NaN,
+      player.game_tick,
+      "negative_money",
+    );
+    return { flagged, baseline: null };
+  }
+
+  // SEC-010: skip rows with an invalid game speed (never assume 1).
+  if (!ALLOWED_GAME_SPEEDS.has(player.game_speed)) {
+    console.warn(
+      `[Cron] validate-ticks: skipping ${player.user_id}: invalid game_speed ${String(player.game_speed)}`,
+    );
+    return { flagged: false, baseline: null };
+  }
+
+  const baselineUpdate: TickValidationBaselineUpdate = {
+    user_id: player.user_id,
+    money,
+    game_tick: player.game_tick,
+  };
+  if (baselines === null) return { flagged: false, baseline: null };
+
+  const baseline = baselines.get(player.user_id);
+  // First observation: record the baseline; nothing to compare yet.
+  if (!baseline) return { flagged: false, baseline: baselineUpdate };
+
+  const elapsedTicks = Math.floor(
+    ((nowMs - Date.parse(baseline.validatedAt)) / 1000) * player.game_speed,
+  );
+  // Keep the older baseline until the window is long enough to judge.
+  if (!Number.isFinite(elapsedTicks) || elapsedTicks < MIN_ELAPSED_TICKS) {
+    return { flagged: false, baseline: null };
+  }
+
+  // Cheap gate: money above 1.5x lifetime earnings is impossible legitimately.
+  const totalEarned =
+    typeof player.total_money_earned === "number" && Number.isFinite(player.total_money_earned)
+      ? player.total_money_earned
+      : 0;
+  if (money <= totalEarned * 1.5) return { flagged: false, baseline: baselineUpdate };
+
+  // Deep check: fetch full state for this one user only.
+  const deep = await loadFullStateForUser(player.user_id);
+  const state = deep?.full_state as ServerGameData | undefined;
+  if (!deep || !state || typeof state.money !== "number" || !Number.isFinite(state.money)) {
+    return { flagged: false, baseline: null };
+  }
+
+  const maxPossible = computeMaxPossibleMoney(state, elapsedTicks, config, {
+    baselineMoney: baseline.money,
+  });
+  if (!Number.isFinite(maxPossible) || state.money <= maxPossible) {
+    return { flagged: false, baseline: { ...baselineUpdate, money: state.money } };
+  }
+
+  const ratio = state.money / Math.max(1, maxPossible);
+  const percentOver = Math.floor((ratio - 1) * 100);
+  const description =
+    `[gradual_money_inflation] Money ${state.money.toFixed(2)} exceeds ` +
+    `theoretical max ${maxPossible.toFixed(2)} (baseline ${baseline.money.toFixed(2)} ` +
+    `at ${baseline.validatedAt}) by ${percentOver}% over ${elapsedTicks} elapsed ticks.`;
+  const flagged = await flagSuspicious(
+    supabase,
+    player.user_id,
+    state.money,
+    deep.game_tick,
+    "money_manipulation",
+    description,
+  );
+  // Advance the baseline only once the flag is recorded, so the same
+  // evidence is not re-flagged next run; a failed flag is retried.
+  return { flagged, baseline: flagged ? { ...baselineUpdate, money: state.money } : null };
+}
 /**
  * GET — Health check for monitoring systems.
  */
@@ -393,14 +505,13 @@ export function GET(): NextResponse {
 // via the atomic increment_cheat_flag RPC.
 // ============================================
 async function flagSuspicious(
-  supabase: ReturnType<typeof getDbClient>,
+  supabase: SupabaseClient,
   userId: string,
   money: number,
   gameTick: number,
   flagType: "money_manipulation" | "negative_money",
   description?: string,
-): Promise<void> {
-  if (!supabase) return;
+): Promise<boolean> {
   const finalDescription =
     description ?? `[${flagType}] Money=${money}, gameTick=${gameTick}`;
   const { error: flagError } = await supabase.rpc("increment_cheat_flag", {
@@ -430,4 +541,6 @@ async function flagSuspicious(
     validationRisk: "high",
     rejectionReason: finalDescription,
   });
+  // Counted as flagged only when the cheat flag was actually recorded.
+  return !flagError;
 }

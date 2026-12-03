@@ -2,6 +2,7 @@ import {
   DEFAULT_BALANCE_SUBSET,
   type GameConfig,
   type SupabaseBuilding,
+  type SupabaseMegaProject,
   type SupabaseProductionChain,
   type SupabaseRecipe,
   type SupabaseResearch,
@@ -20,6 +21,9 @@ import {
 } from "./configCache";
 import { parseCostMap } from "./configParsers";
 
+const MEGA_PROJECT_COLUMNS =
+  "id,name,description,icon,stages,bonus,unlock_requirement,sort_order";
+
 /**
  * Load the runtime game config from Supabase, with a short TTL cache.
  *
@@ -37,7 +41,7 @@ export async function loadConfig(): Promise<GameConfig | null> {
   }
 
   try {
-    const [buildingsRes, recipesRes, researchRes, chainsRes] =
+    const [buildingsRes, recipesRes, researchRes, chainsRes, megaRes] =
       await Promise.all([
         supabase.from("game_config_buildings").select(CONFIG_TABLE_COLUMNS.game_config_buildings)
           .order("sort_order", { ascending: true, nullsFirst: false }),
@@ -45,6 +49,8 @@ export async function loadConfig(): Promise<GameConfig | null> {
         supabase.from("game_config_research").select(CONFIG_TABLE_COLUMNS.game_config_research)
           .order("sort_order", { ascending: true, nullsFirst: false }),
         supabase.from("game_config_production_chains").select(CONFIG_TABLE_COLUMNS.game_config_production_chains),
+        supabase.from("game_config_mega_projects").select(MEGA_PROJECT_COLUMNS)
+          .order("sort_order", { ascending: true, nullsFirst: false }),
       ]);
 
     if (buildingsRes.error || !buildingsRes.data) {
@@ -70,6 +76,15 @@ export async function loadConfig(): Promise<GameConfig | null> {
     const recipes = recipesRes.data as SupabaseRecipe[];
     const research = researchRes.data as SupabaseResearch[];
     const chains = (chainsRes.data as SupabaseProductionChain[]) ?? [];
+    // Mega-project definitions are only needed by the mega-project actions.
+    // On a read failure they stay empty and those actions fail closed
+    // ("Mega project config unavailable"); other actions are unaffected.
+    if (megaRes?.error) {
+      console.error("[ActionAPI] Failed to fetch mega projects:", megaRes.error);
+    }
+    const megaRows = megaRes && !megaRes.error && Array.isArray(megaRes.data)
+      ? (megaRes.data as unknown as SupabaseMegaProject[])
+      : [];
 
     const buildingsMap: Record<string, BuildingDefinition> = {};
     for (const b of buildings) {
@@ -143,7 +158,15 @@ export async function loadConfig(): Promise<GameConfig | null> {
       dailyRewards: [],
       eventTemplates: [],
       seasonalEvents: [],
-      megaProjects: [],
+      megaProjects: megaRows.map((m) => ({
+        id: m.id,
+        name: m.name,
+        description: m.description,
+        icon: m.icon,
+        stages: Array.isArray(m.stages) ? m.stages : [],
+        bonus: m.bonus,
+        unlockRequirement: m.unlock_requirement,
+      })),
       gameConfig: {},
       balance: DEFAULT_BALANCE_SUBSET,
       tradableResourceIds: [],

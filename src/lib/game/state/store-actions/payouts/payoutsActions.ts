@@ -52,14 +52,44 @@ export function createPayoutActions(set: SetFn, get: GetFn) {
       );
     },
 
-    toggleAutoCollect: () => {
+    /**
+     * Server-authoritative auto-collect setting. `payoutConfig` is
+     * server-owned (the server tick reads `autoCollect` when accruing
+     * payouts), so the change goes through `set_payout_auto_collect` and
+     * the store only applies the server-confirmed config. `next` is the
+     * desired value (the Switch passes its checked state); omitted → flip.
+     */
+    toggleAutoCollect: async (next?: boolean) => {
       const state = get();
-      set({
-        payoutConfig: {
-          ...state.payoutConfig,
-          autoCollect: !state.payoutConfig.autoCollect,
-        },
-      });
+      const autoCollect =
+        typeof next === "boolean" ? next : !state.payoutConfig.autoCollect;
+
+      const validation = await import("../../../actions/client/actionValidator").then((m) =>
+        m.validateActionWithServer(
+          "set_payout_auto_collect",
+          { autoCollect },
+          generateId(),
+        ),
+      );
+      if (!validation.approved) {
+        soundEngine.play("error", "ui");
+        get().addNotification(
+          "error",
+          validation.error ?? "Auto-collect change rejected by server",
+        );
+        return;
+      }
+
+      const confirmed = validation.correctedState?.payoutConfig;
+      if (!confirmed || typeof confirmed.autoCollect !== "boolean") {
+        soundEngine.play("error", "ui");
+        get().addNotification(
+          "error",
+          "Auto-collect change could not be confirmed by server. Please retry.",
+        );
+        return;
+      }
+      set({ payoutConfig: confirmed });
     },
   };
 }

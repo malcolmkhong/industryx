@@ -64,6 +64,24 @@ export interface GameBalanceConfig {
     fuelEfficiencyUpgradeCoeff: number;
     speedUpgradeCoeff: number;
   };
+  /**
+   * Drone fleet economy (buy / upgrade prices, caps). Server-enforced by
+   * `validators/droneFleet.ts` via `getDroneFleetRules()`.
+   *
+   * Optional in the TYPE only during rollout: the seed row ships in
+   * migration 102 (`game_config_balance.droneFleet`). Until that row exists
+   * the drone buy/upgrade actions fail closed ("config unavailable");
+   * nothing else is affected. Once applied everywhere it can be promoted
+   * into REQUIRED_BALANCE_KEYS (remove it from OPTIONAL_BALANCE_KEYS).
+   */
+  droneFleet?: {
+    purchaseCostPerOwned: number;
+    maxFleetSize: number;
+    maxUpgradeLevel: number;
+    speedUpgradeCostPerLevel: number;
+    capacityUpgradeCostPerLevel: number;
+    fuelEfficiencyUpgradeCostPerLevel: number;
+  };
   storage: {
     upgradeCostExponent: number;
     upgradeCapacityRatio: number;

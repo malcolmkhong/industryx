@@ -140,65 +140,28 @@ export function validateUpgradeAction(
   return submitActionToServer("upgrade", { buildingId }, requestId);
 }
 
+/** User-facing reason shown whenever a save import is attempted. */
+export const SAVE_IMPORT_DISABLED_MESSAGE =
+  "Save import is disabled. Your progress is stored and verified on the server, " +
+  "so it cannot be replaced with a save file. Sign in on any device to continue your game.";
+
 /**
- * Validate an import save through the server.
- * Returns validated state or rejection.
+ * Save import is DISABLED (SEC-001).
+ *
+ * Importing a save means replacing the server-authoritative game state with
+ * client-supplied data. Even a server-signed export from the same account
+ * would allow rollback/duplication (export while rich, spend, re-import),
+ * so no signature scheme makes it safe without version/nonce binding. The
+ * sync route also no longer accepts economy fields, so the old path
+ * (`POST /api/game/state/sync` with the whole save) can never succeed.
+ * Always fails closed with a clear message; never touches the network.
  */
-export async function validateImportSave(
-  saveData: Record<string, unknown>,
+export function validateImportSave(
+  _saveData: Record<string, unknown>,
 ): Promise<{ valid: boolean; error?: string; violations?: string[] }> {
-  const currentUserId = getCurrentUserId();
-  if (!isServerValidationActive() || !currentUserId) {
-    return { valid: true }; // Local-only play.
-  }
-
-  try {
-    // We validate the import by attempting to save it to the server.
-    const res = await fetch("/api/game/state/sync", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        userId: currentUserId,
-        gameState: saveData,
-      }),
-    });
-
-    if (res.status === 400) {
-      const data = (await res.json()) as {
-        error?: string;
-        violations?: string[];
-      };
-      return {
-        valid: false,
-        error: data.error || "Import validation failed",
-        violations: data.violations,
-      };
-    }
-
-    if (res.ok) {
-      return { valid: true };
-    }
-
-    // Server returned a non-OK status that was not already handled above
-    // (e.g. 403 ACCOUNT_LOCKED, 409 STATE_VERSION_CONFLICT, 500).
-    // Fail-closed: do NOT certify the import. Caller surfaces the error.
-    let errBody: { error?: string } = {};
-    try {
-      errBody = (await res.json()) as { error?: string };
-    } catch {
-      /* non-JSON body - keep generic message */
-    }
-    return {
-      valid: false,
-      error: errBody.error || `Server rejected import (HTTP ${res.status})`,
-    };
-  } catch (err) {
-    // Network error - fail-closed. Imports that cannot be validated
-    // server-side MUST NOT be applied. Same principle as submitActionToServer.
-    console.warn("[ServerAction] Import network error, blocking import:", err);
-    return {
-      valid: false,
-      error: "Network error - import blocked (server unreachable)",
-    };
-  }
+  return Promise.resolve({
+    valid: false,
+    error: SAVE_IMPORT_DISABLED_MESSAGE,
+    violations: ["SAVE_IMPORT_DISABLED"],
+  });
 }

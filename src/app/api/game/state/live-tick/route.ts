@@ -11,6 +11,7 @@ import {
 } from "@/lib/db/game/serverGameState";
 import { applyElapsedServerTime } from "@/lib/game/actions/server/shared/actionPersistence";
 import { recordTickResponse } from "@/lib/game/production/observability";
+import { withoutOfflineSettlement } from "@/lib/game/actions/server/shared/offlineSettlementSummary";
 
 interface LiveTickBody {
   deviceId?: unknown;
@@ -22,23 +23,28 @@ export async function POST(request: Request) {
   const deviceId =
     typeof body.deviceId === "string" ? body.deviceId.trim() : "";
 
-  let identity: { userId: string; rateLimitId: string } | null;
-  let authFailureResponse: Response | null = null;
-  if (auth.success) {
-    identity = { userId: auth.userId, rateLimitId: auth.userId };
-  } else {
-    authFailureResponse = auth.response;
-    identity = await resolveGuestIdentity(deviceId);
-  }
-
-  if (!identity) return authFailureResponse ?? new Response(null, { status: 401 });
-
+  // SERVER_TIME_AUDIT B3: rate-limit BEFORE the guest bootstrap_guest RPC so
+  // a throttled caller cannot trigger a DB write per request. Authenticated
+  // users are keyed by userId; guests by their deviceId (the same key the
+  // guest path always used, so existing buckets stay continuous). A caller
+  // with neither an auth session nor a deviceId never reaches the RPC.
+  if (!auth.success && !deviceId) return auth.response;
+  const rateLimitId = auth.success ? auth.userId : `guest:${deviceId}`;
   const rateLimitResponse = await checkRateLimit(
-    identity.rateLimitId,
+    rateLimitId,
     RATE_LIMITS.serverTick,
     "/api/game/state/live-tick",
   );
   if (rateLimitResponse) return rateLimitResponse;
+
+  let userId: string;
+  if (auth.success) {
+    userId = auth.userId;
+  } else {
+    const guestUserId = await resolveGuestUserId(deviceId);
+    if (!guestUserId) return auth.response;
+    userId = guestUserId;
+  }
 
   if (!isServerGameStateAvailable()) {
     return NextResponse.json(
@@ -47,7 +53,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const serverState = await loadServerGameStateForAction(identity.userId);
+  const serverState = await loadServerGameStateForAction(userId);
   if (!serverState) {
     return NextResponse.json(
       {
@@ -68,7 +74,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const elapsedResult = await applyElapsedServerTime(serverState, identity.userId);
+  const elapsedResult = await applyElapsedServerTime(serverState, userId);
   if (!elapsedResult.ok) return elapsedResult.response;
 
   const { activeServerState, elapsedTicks, productionSnapshot } = elapsedResult;
@@ -85,19 +91,32 @@ export async function POST(request: Request) {
   // tick produced a usable snapshot for the UI; null means zero-tick or
   // cold-start (per audit §1.1 V-001). The admin telemetry endpoint reads
   // these counters to surface installation drift.
+  // SEC-006 (SERVER_TIME_AUDIT B2): never serialize a non-finite tick or
+  // version — JSON turns NaN/Infinity into null and the client would adopt it.
+  const gameTick = Number(activeServerState.game_tick);
+  const stateVersion = Number(activeServerState.state_version);
+  if (!Number.isFinite(gameTick) || !Number.isFinite(stateVersion)) {
+    console.error("[live-tick] non-finite game_tick/state_version", { userId });
+    return NextResponse.json(
+      { error: "Corrupt game state", code: "INVALID_GAME_TICK" },
+      { status: 503 },
+    );
+  }
+
   recordTickResponse(productionSnapshot != null);
 
+  // `_offlineSettlement` is server-owned (claimed via /offline-progress);
+  // never hand it to the client, which could echo it back through sync.
   return NextResponse.json({
-    newState,
+    newState: withoutOfflineSettlement(newState),
     ticksApplied: elapsedTicks,
-    gameTick: Number(activeServerState.game_tick),
+    gameTick,
+    stateVersion,
     productionSnapshot: elapsedResult.productionSnapshot,
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
-async function resolveGuestIdentity(
-  deviceId: string,
-): Promise<{ userId: string; rateLimitId: string } | null> {
+async function resolveGuestUserId(deviceId: string): Promise<string | null> {
   if (!deviceId) return null;
 
   const guest = await callBootstrapGuest({
@@ -112,8 +131,5 @@ async function resolveGuestIdentity(
   // bootstrap_guest returns "OK_CREATED" or "OK_EXISTING" — accept either.
   if (row.status !== "OK_CREATED" && row.status !== "OK_EXISTING") return null;
 
-  return {
-    userId: row.user_id,
-    rateLimitId: `guest:${deviceId}`,
-  };
+  return row.user_id;
 }

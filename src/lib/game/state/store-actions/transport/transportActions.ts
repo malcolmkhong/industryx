@@ -90,7 +90,7 @@ export function createTransportActions(set: SetFn, get: GetFn) {
         "success",
         `Built ${def.name} for $${formatNumber(localCost)}`,
       );
-      get().updateQuestProgress("transport", 1);
+      // Quest progress is applied by the server for this action and arrives in the response (applyServerState).
     },
 
     upgradeTransportLine: async (id: string) => {

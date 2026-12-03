@@ -2,8 +2,7 @@
  * profiles — Centralized access to the `profiles` table.
  *
  * Iteration 9 of the Database Centralization migration.
- * Migrated: /api/auth/profile/update, used by /api/auth/identity/link,
- * /api/auth/identity/confirm-link (merge flow).
+ * Migrated: /api/auth/profile/update.
  *
  * Conventions:
  *   - All async functions return `Promise<T | null>` (null for not-found).
@@ -146,29 +145,4 @@ export async function setProfileFingerprint(
     return false;
   }
   return true;
-}
-
-/**
- * Read the display name + guest flag for one user. Used by
- * /api/auth/identity/link to build the merge preview.
- * Returns null if the user has no profile row.
- */
-export async function getProfileDisplayAndGuestFlag(
-  userId: string,
-): Promise<{ display_name: string | null; is_guest: boolean } | null> {
-  const supabase = await getDbClient();
-  if (!supabase) return null;
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("display_name, is_guest")
-    .eq("id", userId)
-    .maybeSingle();
-  if (error) {
-    console.error("[profiles] getDisplayAndGuestFlag failed:", error.message);
-    return null;
-  }
-  return (data ?? null) as {
-    display_name: string | null;
-    is_guest: boolean;
-  } | null;
 }

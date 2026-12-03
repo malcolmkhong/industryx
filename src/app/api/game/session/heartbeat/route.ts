@@ -4,19 +4,40 @@
 // LEAN MVP — no PII, no player_progress update.
 // Heartbeat tracks presence only. It must not advance server tick cursors.
 //
-// Audit 2026-07-15 (BUG-074): heartbeat timestamps use Node `new Date()`
-// intentionally. Presence metadata is never compared to another timestamp
-// for gameplay decisions — `last_heartbeat_at` and `disconnected_at` are
-// only read by admin dashboards / cleanup-sweep crons that tolerate a
-// few seconds of drift. Routing through `getServerNowISO()` here would
-// add an RPC per beat (PER-007: 10s minimum cadence already) without
-// any gameplay correctness benefit. See `docs/SERVER_TICK_CHAIN_PLAN.md`.
+// SERVER_TIME_AUDIT A10: every timestamp this route writes or returns comes
+// from the authoritative Postgres clock (`now_iso()` via getServerNowISO).
+// `serverTime` is handed to clients "for sync", and `last_heartbeat_at` /
+// `profiles.last_active` / `disconnected_at` are compared against DB `now()`
+// by cleanup crons, so a drifted host clock must never leak into them.
+// When the DB clock is unreadable the route fails closed (503, SEC-002).
+// Responses are per-user and time-sensitive: always `Cache-Control: no-store`.
 // ============================================
 
 import { NextResponse } from "next/server";
 import { getDbClient } from '@/lib/db/access';
 import { verifyAuth } from "@/lib/auth/verifyAuth";
 import { checkRateLimit, RATE_LIMITS } from "@/lib/auth/rateLimiter";
+import { getServerNowISO, type TimeClient } from "@/lib/auth/serverTime";
+
+const NO_STORE = { "Cache-Control": "no-store" } as const;
+
+// Generic client-facing error. Raw DB error text is logged server-side only
+// and never returned (it can leak schema/constraint details).
+function unavailable(error: string, code: string): NextResponse {
+  return NextResponse.json(
+    { error, code },
+    { status: 503, headers: NO_STORE },
+  );
+}
+
+async function readDbNow(supabase: TimeClient): Promise<string | null> {
+  try {
+    return await getServerNowISO(supabase);
+  } catch (err) {
+    console.error("[Heartbeat] DB clock unavailable:", err);
+    return null;
+  }
+}
 
 // ─── Main POST Handler ──────────────────────────────────────────────────
 
@@ -39,13 +60,16 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const now = new Date().toISOString();
-
   const supabase = getDbClient();
   if (!supabase) {
+    return unavailable("Service temporarily unavailable — database not configured", "DB_UNAVAILABLE");
+  }
+
+  const now = await readDbNow(supabase);
+  if (!now) {
     return NextResponse.json(
-      { error: "Service temporarily unavailable — database not configured" },
-      { status: 503 },
+      { error: "Server time unavailable", code: "SERVER_TIME_UNAVAILABLE" },
+      { status: 503, headers: NO_STORE },
     );
   }
 
@@ -61,11 +85,8 @@ export async function POST(request: Request) {
   );
 
   if (sessionError) {
-    console.warn("[Heartbeat] Session upsert failed:", sessionError.message);
-    return NextResponse.json(
-      { error: "Presence tracking unavailable", detail: sessionError.message },
-      { status: 503 },
-    );
+    console.error("[Heartbeat] Session upsert failed:", sessionError.message);
+    return unavailable("Presence tracking unavailable", "PRESENCE_UNAVAILABLE");
   }
 
   // Bump profiles.last_active so cleanup_orphan_anon_users can tell
@@ -78,18 +99,12 @@ export async function POST(request: Request) {
     .eq("id", auth.userId);
 
   if (profileError) {
-    console.warn("[Heartbeat] profile last_active update failed:", profileError.message);
-    return NextResponse.json(
-      { error: "Presence tracking unavailable", detail: profileError.message },
-      { status: 503 },
-    );
+    console.error("[Heartbeat] profile last_active update failed:", profileError.message);
+    return unavailable("Presence tracking unavailable", "PRESENCE_UNAVAILABLE");
   }
 
-  // Return server time for client sync
-  return NextResponse.json({
-    ok: true,
-    serverTime: now,
-  });
+  // Return the authoritative DB time for client sync
+  return NextResponse.json({ ok: true, serverTime: now }, { headers: NO_STORE });
 }
 
 // ─── DELETE Handler — Disconnect ────────────────────────────────────────
@@ -100,21 +115,32 @@ export async function DELETE(_request: Request) {
 
   const supabase = getDbClient();
   if (!supabase) {
+    return unavailable("Service temporarily unavailable — database not configured", "DB_UNAVAILABLE");
+  }
+
+  const now = await readDbNow(supabase);
+  if (!now) {
     return NextResponse.json(
-      { error: "Service temporarily unavailable — database not configured" },
-      { status: 503 },
+      { error: "Server time unavailable", code: "SERVER_TIME_UNAVAILABLE" },
+      { status: 503, headers: NO_STORE },
     );
   }
 
-  // Mark session as offline
-  await supabase
+  // Mark session as offline. SEC-002: a failed write must not be reported
+  // as a successful disconnect (the session would stay is_online=true).
+  const { error } = await supabase
     .from("player_sessions")
     .update({
       is_online: false,
-      disconnected_at: new Date().toISOString(),
+      disconnected_at: now,
     })
     .eq("user_id", auth.userId)
     .eq("is_online", true);
 
-  return NextResponse.json({ ok: true, disconnected: true });
+  if (error) {
+    console.error("[Heartbeat] disconnect update failed:", error.message);
+    return unavailable("Presence tracking unavailable", "PRESENCE_UNAVAILABLE");
+  }
+
+  return NextResponse.json({ ok: true, disconnected: true }, { headers: NO_STORE });
 }

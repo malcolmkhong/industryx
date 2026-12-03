@@ -6,6 +6,10 @@ import type { SetFn, GetFn } from "./_actionTypes";
 
 export function createLeaderboardActions(set: SetFn, get: GetFn) {
   return {
+    // COSMETIC / CLIENT-ONLY: a local top-10 list for display. It is not an
+    // economy value, is not accepted by /api/game/state/sync and is NOT
+    // persisted — the server state's copy wins on the next load. Ranked
+    // leaderboard data is server-side (prestige/leaderboardSubmission.ts).
     addLeaderboardEntry: (entry: LeaderboardEntry) => {
       const state = get();
       const updatedEntries = [...state.leaderboardEntries, entry]

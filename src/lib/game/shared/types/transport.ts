@@ -44,6 +44,16 @@ export interface Drone {
   status: "idle" | "delivering";
   missionEndTick: number;
   missionId: string | null;
+  /**
+   * Server snapshot of the mission reward, taken when the mission starts.
+   * Collect pays exactly this, so the payout cannot drift with buildings
+   * changed mid-flight or vanish when the route no longer exists. Absent
+   * for drones launched before snapshots existed (collect falls back to
+   * the live catalog) and null/absent while idle.
+   */
+  missionReward?: DroneMission["reward"] | null;
+  /** Server HMAC over (droneId, missionId, missionEndTick, missionReward). */
+  missionRewardSeal?: string | null;
   speedLevel: number;
   capacityLevel: number;
   fuelEfficiencyLevel: number;

@@ -14,10 +14,14 @@ import { checkRateLimit, RATE_LIMITS } from '@/lib/auth/rateLimiter';
 import {
   validateGameState,
   extractValidatedSaveFields,
+  generateChecksum,
   logActionAsync,
   isAccountLocked,
   flagCheatAttempt,
 } from '@/lib/auth/gameStateValidator';
+import { mergeClientOwnedSyncFields } from '@/lib/auth/syncSnapshotPolicy';
+import { stripUIFields } from '@/lib/db/game/serverGameStatePayload';
+import { getServerNowISOOrNull, parseIsoToEpochMs } from '@/lib/auth/serverTime';
 
 // GET /api/player/progress?userId=xxx - Load player progress
 export async function GET(request: Request) {
@@ -99,7 +103,8 @@ export async function GET(request: Request) {
       // No rows found - new player
       return NextResponse.json({ data: null, isNew: true });
     }
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[Player/Progress] Failed to load progress:', error.message);
+    return NextResponse.json({ error: 'Failed to load progress' }, { status: 500 });
   }
 
   // Extract values from game_state JSONB (columns no longer exist as separate fields)
@@ -175,9 +180,31 @@ export async function POST(request: Request) {
   // Fetch current server state for delta validation + state_version for conflict detection
   const { data: currentServerState } = await supabase
     .from('server_game_state')
-    .select('full_state, state_hash, game_tick, state_version, money')
+    .select('full_state, state_hash, game_tick, state_version, money, last_tick_at, last_saved_at')
     .eq('user_id', userId)
     .single();
+
+  // Authoritative DB clock: drives the validator's tick-rate check and the
+  // persisted last_saved_at. Fail closed when unavailable — without "now"
+  // the tick-rate check cannot run.
+  const serverNowIso = await getServerNowISOOrNull(supabase);
+  const serverNowMs = parseIsoToEpochMs(serverNowIso);
+  if (!serverNowIso || serverNowMs === null) {
+    console.error('[PlayerAPI] DB clock unavailable; refusing save');
+    return NextResponse.json(
+      { error: 'Server time unavailable', code: 'SERVER_TIME_UNAVAILABLE' },
+      { status: 503 },
+    );
+  }
+
+  // Anchor for the tick-rate check: the latest server-owned stamp at which
+  // the previous game_tick was written (tick settlement or a prior save).
+  const previousStamps = [
+    parseIsoToEpochMs((currentServerState as { last_tick_at?: unknown } | null)?.last_tick_at),
+    parseIsoToEpochMs((currentServerState as { last_saved_at?: unknown } | null)?.last_saved_at),
+  ].filter((ms): ms is number => ms !== null);
+  const previousServerStampMs =
+    previousStamps.length > 0 ? Math.max(...previousStamps) : undefined;
 
   // Version conflict detection is server-internal via the
   // `saveServerGameStateOptimistic` optimistic lock below (RULES.md [SEC-001],
@@ -188,7 +215,10 @@ export async function POST(request: Request) {
   const previousState = currentServerState?.full_state as Record<string, unknown> | null;
 
   // ✅ Validate game state with delta checks
-  const validation = await validateGameState(gameState, previousState || undefined);
+  const validation = await validateGameState(gameState, previousState || undefined, {
+    serverNowMs,
+    previousServerStampMs,
+  });
   if (!validation.isValid) {
     console.warn(`[PlayerAPI] Game state validation FAILED for ${auth.userId}:`, validation.violations);
   }
@@ -243,60 +273,76 @@ export async function POST(request: Request) {
   // NOT part of the trusted server contract and are explicitly absent from
   // the request body TypeScript type above.
 
-  // ─── Extract + validate DB-writeable numeric fields at trust boundary ────
-  // Per RULES.md [SEC-011]: do not silently substitute defaults (e.g.
-  // `|| 0`) for required fields. extractValidatedSaveFields() throws on
-  // missing/invalid values; we catch and return 503. Defends the DB
-  // write path even if validateGameState() somehow allowed corrupt data.
+  // ─── SEC-001: server row is authoritative ────────────────────────────
+  // The client snapshot is NEVER persisted wholesale. Only the explicit
+  // client-owned allow-list (syncSnapshotPolicy: trackedQuest,
+  // autoSellResources, blueprints) is merged onto the existing server
+  // full_state; every economy / timer / reward / tick / speed field
+  // (drones + missions, _offlineSettlement, researchQueue, payout, quests,
+  // stats …) keeps the server value. This legacy route never creates a
+  // server row (bootstrap owns that) — fail closed without one.
+  const serverFullState = (currentServerState as { full_state?: unknown } | null)?.full_state;
+  const serverVersion = Number((currentServerState as { state_version?: unknown } | null)?.state_version);
+  if (
+    !serverFullState ||
+    typeof serverFullState !== 'object' ||
+    Array.isArray(serverFullState) ||
+    !Number.isInteger(serverVersion) ||
+    serverVersion < 0
+  ) {
+    return NextResponse.json(
+      { error: 'No authoritative server state for this user', code: 'NO_SERVER_STATE' },
+      { status: 409 },
+    );
+  }
+
+  const merge = mergeClientOwnedSyncFields(
+    serverFullState as Record<string, unknown>,
+    stripUIFields(gameState as Record<string, unknown>),
+  );
+  const persistedState = merge.state;
+
+  // Denormalized numeric columns are unchanged (only client-owned fields
+  // can change), but validate the server values at the trust boundary for
+  // the audit log (no `|| 0` fallbacks, [SEC-011]).
   let saveFields;
   try {
-    saveFields = extractValidatedSaveFields(gameState);
+    saveFields = extractValidatedSaveFields(persistedState);
   } catch (err) {
-    console.error('[PlayerAPI] game state field validation failed:', err);
+    console.error('[PlayerAPI] server state field validation failed:', err);
     return NextResponse.json(
-      { error: 'Invalid game state fields', code: 'INVALID_SAVE_FIELDS' },
+      { error: 'Invalid server game state', code: 'INVALID_SAVE_FIELDS' },
       { status: 503 },
     );
   }
-  const {
-    money,
-    totalMoneyEarned,
-    researchPoints,
-    buildingsCount,
-    gameTick,
-    gameSpeed,
-  } = saveFields;
+  const { money, buildingsCount, gameTick } = saveFields;
+  const stateHash = generateChecksum(persistedState);
 
-  // Upsert to server_game_state (AUTHORITATIVE — source of truth).
-  // Uses validated values above, not the original client-supplied numbers
-  // (no `|| 0` fallbacks).
-  // Legacy cloud save is not tick settlement, so it must not move
-  // `last_tick_at`. Server tick paths own that cursor.
-  const now = new Date().toISOString();
-  const { error: sgsError } = await supabase
+  // Optimistic lock on state_version: a concurrent tick/action write makes
+  // this save a conflict instead of clobbering newer server state. Legacy
+  // cloud save is not tick settlement, so it must not move `last_tick_at`.
+  const { data: savedRow, error: sgsError } = await supabase
     .from('server_game_state')
-    .upsert({
-      user_id: userId,
-      money,
-      total_money_earned: totalMoneyEarned,
-      research_points: researchPoints,
-      buildings: gameState.buildings,
-      buildings_count: buildingsCount,
-      completed_research: gameState.completedResearch,
-      resources: gameState.resources,
-      workers: gameState.workers,
-      game_tick: gameTick,
-      game_speed: gameSpeed,
-      full_state: gameState,
-      state_hash: validation.checksum,
-      last_saved_at: now,
-    }, { onConflict: 'user_id' })
-    .select()
-    .single();
+    .update({
+      full_state: persistedState,
+      state_hash: stateHash,
+      last_saved_at: serverNowIso,
+      state_version: serverVersion + 1,
+    })
+    .eq('user_id', userId)
+    .eq('state_version', serverVersion)
+    .select('state_version')
+    .maybeSingle();
 
   if (sgsError) {
-    console.error('[PlayerAPI] server_game_state upsert error:', sgsError);
+    console.error('[PlayerAPI] server_game_state update error:', sgsError);
     return NextResponse.json({ error: 'Failed to save game state' }, { status: 500 });
+  }
+  if (!savedRow) {
+    return NextResponse.json(
+      { error: 'Server state changed — reload and retry', code: 'STATE_VERSION_CONFLICT' },
+      { status: 409 },
+    );
   }
 
   // Sync to player_progress (backwards compat — thin: user_id, display_name, game_state only)
@@ -305,7 +351,7 @@ export async function POST(request: Request) {
     .upsert({
       user_id: userId,
       display_name: displayName || 'Commander',
-      game_state: gameState,
+      game_state: persistedState,
     }, { onConflict: 'user_id' })
     .select()
     .single();
@@ -315,7 +361,7 @@ export async function POST(request: Request) {
     // Don't fail the whole request — server_game_state is the source of truth
   }
 
-  // Audit log the successful save — use validated save fields (no `|| 0`).
+  // Audit log the successful save — server-validated values (no `|| 0`).
   logActionAsync({
     userId: auth.userId,
     actionType: 'save',
@@ -324,10 +370,12 @@ export async function POST(request: Request) {
       riskLevel: validation.riskLevel,
       violations: validation.violations.length > 0 ? validation.violations : undefined,
       savedTo: ppError ? 'server_game_state_only' : 'both',
+      clientFieldsApplied: merge.applied,
+      clientFieldsRejected: merge.rejected,
     },
     gameTick,
     moneyAfter: money,
-    checksum: validation.checksum,
+    checksum: stateHash,
     isValid: validation.isValid,
     validationRisk: validation.riskLevel,
   });
@@ -335,7 +383,10 @@ export async function POST(request: Request) {
   return NextResponse.json({
     data: ppData,
     saved: true,
-    serverStateSaved: !sgsError,
+    serverStateSaved: true,
+    stateVersion: serverVersion + 1,
+    applied: merge.applied,
+    rejected: merge.rejected,
     validation: {
       isValid: validation.isValid,
       riskLevel: validation.riskLevel,

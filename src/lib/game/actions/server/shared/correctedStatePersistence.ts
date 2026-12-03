@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  loadServerGameStateForAction,
   saveServerGameStateOptimistic,
   type ServerGameStateForAction,
 } from "@/lib/db/game/serverGameState";
@@ -29,6 +30,8 @@ export async function persistCorrectedActionState({
   PersistResult<{
     appliedCorrectedState?: Partial<GameState>;
     responseCorrectedState?: Partial<GameState>;
+    /** Post-write state_version; undefined when nothing was written. */
+    stateVersion?: number;
   }>
 > {
   const needPersist =
@@ -91,6 +94,29 @@ export async function persistCorrectedActionState({
     return null;
   });
   if (!persisted) {
+    // SERVER_TIME_AUDIT T11: distinguish a lost CAS race (another writer —
+    // e.g. a live tick — bumped state_version after this request settled)
+    // from a real DB failure. A lost race is a retryable 409 carrying the
+    // current version; only a real failure stays a fail-closed 503.
+    const current = await loadServerGameStateForAction(userId).catch((err) => {
+      console.error("[ActionAPI] Re-read after correctedState CAS failure failed:", err);
+      return null;
+    });
+    const latestVersion = current ? Number(current.state_version) : Number.NaN;
+    if (Number.isInteger(latestVersion) && latestVersion !== currentVersion) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            valid: false,
+            error: "Concurrent state change — refetch and retry",
+            code: "STATE_VERSION_CONFLICT",
+            stateVersion: latestVersion,
+          } satisfies ActionResponse,
+          { status: 409 },
+        ),
+      };
+    }
     return {
       ok: false,
       response: NextResponse.json(
@@ -104,5 +130,10 @@ export async function persistCorrectedActionState({
     };
   }
 
-  return { ok: true, appliedCorrectedState, responseCorrectedState };
+  return {
+    ok: true,
+    appliedCorrectedState,
+    responseCorrectedState,
+    stateVersion: Number(persisted.state_version),
+  };
 }

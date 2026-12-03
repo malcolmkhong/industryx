@@ -17,6 +17,7 @@ export const VALID_ACTIONS = [
   "assign_worker",
   "upgrade_worker",
   "collect_payout",
+  "set_payout_auto_collect",
   "claim_quest",
   "claim_daily_reward",
   "fulfill_contract",
@@ -24,6 +25,11 @@ export const VALID_ACTIONS = [
   "collect_drone",
   "upgrade_transport_line",
   "do_prestige",
+  "buy_drone",
+  "upgrade_drone",
+  "load_blueprint",
+  "start_mega_project",
+  "contribute_mega_project",
 ] as const;
 
 export type ActionType = (typeof VALID_ACTIONS)[number];
@@ -45,6 +51,7 @@ export const ACTION_ROUTE_PATHS: Record<ActionType, string> = {
   assign_worker: "/api/game/actions/assign-worker",
   upgrade_worker: "/api/game/actions/upgrade-worker",
   collect_payout: "/api/game/actions/collect-payout",
+  set_payout_auto_collect: "/api/game/actions/set-payout-auto-collect",
   claim_quest: "/api/game/actions/claim-quest",
   claim_daily_reward: "/api/game/actions/claim-daily-reward",
   fulfill_contract: "/api/game/actions/fulfill-contract",
@@ -52,6 +59,11 @@ export const ACTION_ROUTE_PATHS: Record<ActionType, string> = {
   collect_drone: "/api/game/actions/collect-drone",
   upgrade_transport_line: "/api/game/actions/upgrade-transport-line",
   do_prestige: "/api/game/actions/prestige",
+  buy_drone: "/api/game/actions/buy-drone",
+  upgrade_drone: "/api/game/actions/upgrade-drone",
+  load_blueprint: "/api/game/actions/load-blueprint",
+  start_mega_project: "/api/game/actions/start-mega-project",
+  contribute_mega_project: "/api/game/actions/contribute-mega-project",
 };
 
 export interface ActionRequest {
@@ -69,4 +81,21 @@ export interface ActionResponse {
   error?: string;
   code?: string;
   correctedState?: Partial<GameState>;
+  /**
+   * Post-write `server_game_state.state_version` (top-level response key).
+   * Clients use it as the base version for the next CAS-guarded write.
+   */
+  stateVersion?: number;
+  /**
+   * Server-only: HTTP status for a rejected result (e.g. 503 when the
+   * DB clock is unavailable). Stripped before the body is serialized.
+   */
+  httpStatus?: number;
+  /**
+   * Server-only: side effects (analytics writes) that must run only after
+   * the corrected state was persisted by the CAS write. The dispatcher
+   * runs it non-blocking after a successful save and never on a failed
+   * one. Stripped before the body is serialized.
+   */
+  afterCommit?: () => Promise<unknown>;
 }

@@ -42,7 +42,10 @@ import {
   type SupabaseBalancingRule,
   type GameConfig,
 } from "@/lib/game/config/config";
-import { isClientPowerBalance } from "@/lib/game/config/balance/balanceValidator";
+import {
+  BALANCE_VALIDATORS,
+  isClientPowerBalance,
+} from "@/lib/game/config/balance/balanceValidator";
 
 /** Shape of a row in the `game_config_balance` table.
  *  Only the keys the client needs are mapped here. Server-side code
@@ -311,6 +314,27 @@ function transformWeather(weather: SupabaseWeather[]): GameConfig["weather"] {
 // depend on this transform. Power values have no local fallback:
 // incomplete data is withheld from the browser.
 
+type ClientDroneFleet = NonNullable<GameConfig["balance"]["droneFleet"]>;
+
+/**
+ * Display copy of `game_config_balance.droneFleet`. All-or-nothing: the
+ * same validators the server enforces must pass for every field, otherwise
+ * nothing is exposed and the client shows prices as unavailable.
+ */
+export function toClientDroneFleet(
+  value: Record<string, unknown> | null | undefined,
+): ClientDroneFleet | null {
+  if (!value || typeof value !== "object") return null;
+  const validators = BALANCE_VALIDATORS.droneFleet;
+  const out: Partial<ClientDroneFleet> = {};
+  for (const field of Object.keys(validators) as (keyof ClientDroneFleet)[]) {
+    const raw = value[field];
+    if (!validators[field](raw).ok || typeof raw !== "number") return null;
+    out[field] = raw;
+  }
+  return out as ClientDroneFleet;
+}
+
 function transformClientBalance(
   rows: SupabaseBalanceRow[] | null,
 ): GameConfig["balance"] {
@@ -364,6 +388,11 @@ function transformClientBalance(
           out.windOscillationFreq = v.windOscillationFreq;
           out.windMinOutput = v.windMinOutput;
         }
+        break;
+      }
+      case "droneFleet": {
+        const fleet = toClientDroneFleet(v);
+        if (fleet) out.droneFleet = fleet;
         break;
       }
       default:

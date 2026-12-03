@@ -3,7 +3,7 @@
 // ============================================
 import { generateId } from "../../../shared/utils/generateId";
 import { soundEngine } from "../../../audio/soundEngine";
-import type { Quest, QuestStep } from "../../../shared/types/types";
+import { applyQuestProgress } from "../../../progression/quests/questProgressRules";
 import type { SetFn, GetFn } from "../_actionTypes";
 
 export function createQuestActions(set: SetFn, get: GetFn) {
@@ -56,104 +56,25 @@ export function createQuestActions(set: SetFn, get: GetFn) {
       get().addNotification("success", `Claimed quest reward: ${quest.name}!`);
     },
 
+    /**
+     * Local, display-only quest prediction. Quest progress is
+     * server-authoritative: the server tick (reach / earn / produce) and
+     * the server action pipeline (build, sell, research, transport,
+     * worker, contract, prestige) apply the same rules
+     * (`progression/quests/questProgressRules.ts`) and every server
+     * response replaces `quests` via applyServerState — server wins.
+     * Store actions no longer call this after a server action (the
+     * response already carries the server-progressed quests; predicting
+     * on top of it would double count).
+     */
     updateQuestProgress: (type: string, amount: number, targetId?: string) => {
       const state = get();
-
-      if (type === "reach") {
-        const efficiency = state.powerGrid.efficiency * 100;
-        const newQuests = state.quests.map((q: Quest) => {
-          if (q.claimed || q.completed || q.type !== "reach") return q;
-          const newSteps = q.steps.map((s: QuestStep) => {
-            if (s.completed) return s;
-            if (s.description.toLowerCase().includes("efficiency")) {
-              const newCurrent = Math.min(Math.round(efficiency), s.target);
-              return {
-                ...s,
-                current: newCurrent,
-                completed: newCurrent >= s.target,
-              };
-            }
-            const newCurrent = Math.min(amount, s.target);
-            return {
-              ...s,
-              current: newCurrent,
-              completed: newCurrent >= s.target,
-            };
-          });
-          const allStepsComplete = newSteps.every((s) => s.completed);
-          return { ...q, steps: newSteps, completed: allStepsComplete };
-        });
-        set({ quests: newQuests });
-        return;
-      }
-
-      if (type === "earn") {
-        const newQuests = state.quests.map((q: Quest) => {
-          if (q.claimed || q.completed || q.type !== "earn") return q;
-          const newSteps = q.steps.map((s: QuestStep) => {
-            if (s.completed) return s;
-            const newCurrent = Math.min(state.totalMoneyEarned, s.target);
-            return {
-              ...s,
-              current: newCurrent,
-              completed: newCurrent >= s.target,
-            };
-          });
-          const allStepsComplete = newSteps.every((s) => s.completed);
-          return { ...q, steps: newSteps, completed: allStepsComplete };
-        });
-        set({ quests: newQuests });
-        return;
-      }
-
-      if (type === "produce" && targetId) {
-        const newQuests = state.quests.map((q: Quest) => {
-          if (q.claimed || q.completed || q.type !== "produce") return q;
-          if (q.targetResource && q.targetResource !== targetId) return q;
-          const newSteps = q.steps.map((s: QuestStep) => {
-            if (s.completed) return s;
-            const newCurrent = s.current + amount;
-            const stepCompleted = newCurrent >= s.target;
-            return { ...s, current: newCurrent, completed: stepCompleted };
-          });
-          const allStepsComplete = newSteps.every((s) => s.completed);
-          return { ...q, steps: newSteps, completed: allStepsComplete };
-        });
-        set({ quests: newQuests });
-        return;
-      }
-
-      if (type === "build" && targetId) {
-        const newQuests = state.quests.map((q: Quest) => {
-          if (q.claimed || q.completed || q.type !== "build") return q;
-          if (q.targetBuilding && q.targetBuilding !== targetId) return q;
-          const newSteps = q.steps.map((s: QuestStep) => {
-            if (s.completed) return s;
-            const newCurrent = s.current + amount;
-            const stepCompleted = newCurrent >= s.target;
-            return { ...s, current: newCurrent, completed: stepCompleted };
-          });
-          const allStepsComplete = newSteps.every((s) => s.completed);
-          return { ...q, steps: newSteps, completed: allStepsComplete };
-        });
-        set({ quests: newQuests });
-        return;
-      }
-
-      const newQuests = state.quests.map((q: Quest) => {
-        if (q.claimed || q.completed) return q;
-        if (q.type !== type) return q;
-        const newSteps = q.steps.map((s: QuestStep) => {
-          if (s.completed) return s;
-          const newCurrent = s.current + amount;
-          const stepCompleted = newCurrent >= s.target;
-          return { ...s, current: newCurrent, completed: stepCompleted };
-        });
-        const allStepsComplete = newSteps.every((s) => s.completed);
-        return { ...q, steps: newSteps, completed: allStepsComplete };
+      set({
+        quests: applyQuestProgress(state.quests, type, amount, targetId, {
+          powerEfficiency: state.powerGrid.efficiency,
+          totalMoneyEarned: state.totalMoneyEarned,
+        }),
       });
-
-      set({ quests: newQuests });
     },
 
     setTrackedQuest: (id: string | null) => {

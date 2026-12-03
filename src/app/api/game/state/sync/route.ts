@@ -13,19 +13,25 @@ import { getServerNowISOOrNull } from "@/lib/auth/serverTime";
 import {
   validateGameState,
   extractValidatedSaveFields,
+  generateChecksum,
   logActionAsync,
   isAccountLocked,
   flagCheatAttempt,
 } from "@/lib/auth/gameStateValidator";
-import { isAdminUserId } from "@/lib/auth/admin";
+import {
+  classifyClientBaseVersion,
+  mergeClientOwnedSyncFields,
+  parseClientBaseVersion,
+} from "@/lib/auth/syncSnapshotPolicy";
+import { isAdminUserDb } from "@/lib/auth/admin";
 import {
   loadServerGameStateLite,
-  loadServerGameStateForDeltaCheck,
   initializeGuestGameState,
   buildCompleteFullStateForServerRow,
   saveServerGameStateOptimistic,
   syncPlayerProgressGameState,
   isServerGameStateAvailable,
+  type ServerGameStateLite,
 } from "@/lib/db/game/serverGameState";
 import {
   asFullState,
@@ -52,7 +58,9 @@ export async function GET(request: Request) {
   if (rateLimitResponse) return rateLimitResponse;
 
   const lockStatus = await isAccountLocked(auth.userId);
-  if (lockStatus.locked && !isAdminUserId(auth.userId)) {
+  // Admin identity: admin_users table only (fail closed, no env fallback).
+  const isLockedAdmin = lockStatus.locked && (await isAdminUserDb(auth.userId));
+  if (lockStatus.locked && !isLockedAdmin) {
     return NextResponse.json(
       {
         error: "Account is locked",
@@ -64,7 +72,7 @@ export async function GET(request: Request) {
   }
 
   // Admin override: if admin is locked (e.g., by cheat detection), allow access but log
-  if (lockStatus.locked && isAdminUserId(auth.userId)) {
+  if (isLockedAdmin) {
     console.warn(
       `[GameStateAPI] Admin ${auth.userId} bypassing account lock for GET`,
     );
@@ -190,18 +198,31 @@ export async function GET(request: Request) {
   });
 }
 
-// POST /api/game/state/sync - Sync game state to server (authoritative)
+
+// POST /api/game/state/sync - Cloud save of client-owned settings.
+//
+// Contract (time audit T3 / T11, 2026-12-03):
+//   request  { userId, gameState, clientStateVersion, fingerprintHash?, deviceId? }
+//            `clientStateVersion` is REQUIRED: the server state_version the
+//            client snapshot was built on (from GET / previous save / 409 body).
+//   200      { saved, stateHash, stateVersion, appliedFields, rejectedFields, validation }
+//   400      BASE_VERSION_REQUIRED | VALIDATION_FAILED | invalid body
+//   409      STATE_VERSION_CONFLICT + serverState { fullState, stateVersion, stateHash }
+//            when clientStateVersion != current server version (stale tab) or
+//            when the CAS loses a race. Nothing is persisted; no cheat flag.
+//
+// The server row is authoritative. Only CLIENT_OWNED_SYNC_FIELDS
+// (syncSnapshotPolicy.ts) are copied from the client snapshot; every
+// economy / timer / reward / tick / speed field keeps the server value
+// (RULES.md SEC-001). `game_speed` is never written here — only the
+// set_game_speed action may change it (it settles elapsed time first).
+// `lastOnlineTimestamp` is stamped from the DB clock; client timestamps
+// are ignored by the tick-rate anti-cheat.
 export async function POST(request: Request) {
-  // Request body schema — the trusted server contract.
-  //
-  // IMPORTANT: the client may still send `clientChecksum` and
-  // `clientStateVersion` fields (CloudSyncService.ts is unchanged for now),
-  // but the server DOES NOT read them. They are intentionally absent from
-  // this type and ignored by the handler. Including them here would make
-  // them part of the server contract and re-introduce an attack surface.
   let body: {
     userId?: string;
     gameState?: Record<string, unknown>;
+    clientStateVersion?: unknown;
     // Phase 1: optional fingerprint/device_id from client (correlation only)
     fingerprintHash?: string;
     deviceId?: string;
@@ -212,9 +233,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { userId, gameState } = body;
+  const { userId, gameState } = body ?? {};
 
-  if (!userId || !gameState) {
+  if (
+    !userId ||
+    !gameState ||
+    typeof gameState !== "object" ||
+    Array.isArray(gameState)
+  ) {
     return NextResponse.json(
       { error: "userId and gameState are required" },
       { status: 400 },
@@ -233,7 +259,9 @@ export async function POST(request: Request) {
 
   // Check if account is locked (admins bypass lock — they can self-unlock via admin panel)
   const lockStatus = await isAccountLocked(auth.userId);
-  if (lockStatus.locked && !isAdminUserId(auth.userId)) {
+  // Admin identity: admin_users table only (fail closed, no env fallback).
+  const isUserAdmin = await isAdminUserDb(auth.userId);
+  if (lockStatus.locked && !isUserAdmin) {
     return NextResponse.json(
       {
         error: "Account is locked",
@@ -245,30 +273,41 @@ export async function POST(request: Request) {
   }
 
   // Admin override: if admin is locked (e.g., by cheat detection), allow save but log
-  if (lockStatus.locked && isAdminUserId(auth.userId)) {
+  if (lockStatus.locked && isUserAdmin) {
     console.warn(
       `[GameStateAPI] Admin ${auth.userId} bypassing account lock for POST`,
     );
   }
 
-  const isUserAdmin = isAdminUserId(auth.userId);
+  // T3: the client MUST declare the server version its snapshot is based on.
+  const clientStateVersion = parseClientBaseVersion(body.clientStateVersion);
+  if (clientStateVersion === null) {
+    return NextResponse.json(
+      {
+        error:
+          "clientStateVersion (the server state version this snapshot is based on) is required",
+        code: "BASE_VERSION_REQUIRED",
+      },
+      { status: 400 },
+    );
+  }
 
-  // Phase 4.4 (refined audit 2026-07-15, BUG-074): Fetch server timestamp
-  // from DB (immune to client clock manipulation and Node clock drift).
-  // The previous version silently fell back to `new Date().toISOString()`
-  // when the RPC returned null or threw — that violated RULES.md [SEC-002]
-  // (fail closed) and let Node time advance `last_saved_at` even when the
-  // DB clock was the only authoritative source.
-  //
-  // `getServerNowISOOrNull` returns null on any failure; we translate
-  // that into a 503 instead of letting the route silently complete with
-  // a Node-clock timestamp. The save is rejected — the client can retry
-  // once the DB is reachable.
+  if (!isServerGameStateAvailable()) {
+    return NextResponse.json(
+      { error: "Service temporarily unavailable — database not configured" },
+      { status: 503 },
+    );
+  }
+
+  // Phase 4.4 (BUG-074): server timestamp from the DB clock; fail closed
+  // (SEC-002) instead of falling back to the Node clock.
   const supabaseForTime = getDbClient();
   const serverTimestamp = supabaseForTime
     ? await getServerNowISOOrNull(supabaseForTime)
     : null;
-  if (serverTimestamp == null) {
+  const serverNowMs =
+    serverTimestamp == null ? Number.NaN : Date.parse(serverTimestamp);
+  if (serverTimestamp == null || !Number.isFinite(serverNowMs)) {
     console.error(
       "[GameStateAPI] now_iso() RPC unavailable — failing the save closed. " +
         "Client should retry.",
@@ -282,37 +321,99 @@ export async function POST(request: Request) {
     );
   }
 
-  // Fetch current server state for delta validation.
-  // Version conflict detection is server-internal via the
-  // `saveServerGameStateOptimistic` optimistic lock below (RULES.md [SEC-001],
-  // [PRF-006]); the client-vs-server version comparison that used to live
-  // here was removed because it could not be trusted — client-supplied
-  // version numbers are not part of the server contract.
-  const currentServerState = await loadServerGameStateForDeltaCheck(userId);
-  const previousState = currentServerState?.full_state as Record<
-    string,
-    unknown
-  > | null;
+  // Load the authoritative row. A missing row is seeded with the canonical
+  // initial state (version 1); the client's base version is then compared
+  // against that seed like any other row.
+  let serverRow: ServerGameStateLite | null;
+  try {
+    serverRow = await loadServerGameStateLite(userId);
+  } catch (err) {
+    console.error("[GameStateAPI] failed to load server state:", err);
+    return NextResponse.json(
+      { error: "Failed to load server state", code: "STATE_LOAD_FAILED" },
+      { status: 503 },
+    );
+  }
+  if (!serverRow) {
+    const initialized = await initializeGuestGameState(userId);
+    if (!initialized) {
+      return NextResponse.json(
+        { error: "Failed to initialize game state", code: "STATE_INIT_FAILED" },
+        { status: 500 },
+      );
+    }
+    serverRow = initialized as unknown as ServerGameStateLite;
+  }
 
-  // Validate the incoming state
-  const validation = await validateGameState(
-    gameState,
-    previousState || undefined,
+  const serverVersion = Number(serverRow.state_version);
+  if (!Number.isInteger(serverVersion) || serverVersion < 0) {
+    console.error(
+      `[GameStateAPI] state_version invalid: ${String(serverRow.state_version)}`,
+    );
+    return NextResponse.json(
+      { error: "Invalid server state version", code: "INVALID_STATE_VERSION" },
+      { status: 503 },
+    );
+  }
+
+  let serverFullState: Record<string, unknown>;
+  try {
+    serverFullState = (await buildCompleteFullStateForServerRow(
+      serverRow,
+    )) as unknown as Record<string, unknown>;
+  } catch (err) {
+    console.error("[GameStateAPI] full_state hydration failed:", err);
+    return NextResponse.json(
+      { error: "Invalid server game state", code: "INVALID_SERVER_STATE" },
+      { status: 503 },
+    );
+  }
+
+  // T3/T11: a snapshot built on an older (or impossible newer) version is
+  // stale. Return the authoritative state, persist nothing, and do NOT
+  // raise a cheat flag — the drift is explained by version history.
+  const versionVerdict = classifyClientBaseVersion(
+    clientStateVersion,
+    serverVersion,
   );
+  if (versionVerdict.kind !== "current") {
+    logActionAsync({
+      userId: auth.userId,
+      actionType: "save",
+      payload: {
+        source: "server_game_state",
+        conflict: versionVerdict.kind,
+        clientStateVersion,
+        serverStateVersion: serverVersion,
+      },
+      gameTick: Number(serverRow.game_tick),
+      moneyAfter: Number(serverRow.money),
+      isValid: false,
+      validationRisk: "none",
+      rejectionReason: `Stale snapshot: base version ${clientStateVersion} != server version ${serverVersion}`,
+    });
+    return stateVersionConflictResponse({
+      fullState: serverFullState,
+      stateVersion: serverVersion,
+      stateHash: serverRow.state_hash ?? undefined,
+    });
+  }
+
+  // The snapshot claims to be built on the current server version, so any
+  // tick/economy drift from the server row cannot be explained by version
+  // history — validate it (server-owned timestamps only) and flag tampering.
+  const previousServerStampMs = Date.parse(String(serverRow.last_tick_at ?? ""));
+  const validation = await validateGameState(gameState, serverFullState, {
+    serverNowMs,
+    previousServerStampMs: Number.isFinite(previousServerStampMs)
+      ? previousServerStampMs
+      : undefined,
+  });
 
   if (validation.riskLevel === "critical" || validation.riskLevel === "high") {
-    // Admin bypass (high only): allow saves with HIGH-severity violations
-    // (e.g. minor money delta spikes) so admins can self-test edge cases.
-    // CRITICAL violations are NEVER bypassed — they indicate state-tampering
-    // (tick drift, sign flips, integer overflow, etc.) and persisting them
-    // would silently corrupt the player's authoritative server state.
-    //
-    // Production incident (2026-08-06): the admin auth account was used to
-    // POST a state with gameTick=0 + money=1000 (initial values) while the
-    // server had gameTick=53138 + money=1434. The critical-severity violation
-    // "Game tick went backwards: 0 < 53138 (drift=53138)" was bypassed by
-    // the admin override and the player's full_state was wiped to defaults.
-    // That override no longer exists for critical violations.
+    // Admin bypass (high only). CRITICAL violations are NEVER bypassed
+    // (production incident 2026-08-06). With the allow-list merge below a
+    // bypassed save still cannot write economy fields.
     if (isUserAdmin && validation.riskLevel !== "critical") {
       console.warn(
         `[GameStateAPI] Admin ${auth.userId} bypassing cheat detection (high only): ${validation.violations.join("; ")}`,
@@ -326,14 +427,13 @@ export async function POST(request: Request) {
           riskLevel: validation.riskLevel,
           adminBypass: true,
         },
-        gameTick: Number(gameState.gameTick),
-        moneyAfter: Number(gameState.money),
+        gameTick: Number(serverFullState.gameTick),
+        moneyAfter: Number(serverFullState.money),
         checksum: validation.checksum,
         isValid: false,
         validationRisk: validation.riskLevel,
         rejectionReason: `Admin bypass: ${validation.riskLevel} violation: ${validation.violations.join("; ")}`,
       });
-      // Continue to save — don't reject
     } else {
       await flagCheatAttempt(
         auth.userId,
@@ -353,8 +453,8 @@ export async function POST(request: Request) {
           violations: validation.violations,
           riskLevel: validation.riskLevel,
         },
-        gameTick: Number(gameState.gameTick),
-        moneyAfter: Number(gameState.money),
+        gameTick: Number(serverFullState.gameTick),
+        moneyAfter: Number(serverFullState.money),
         checksum: validation.checksum,
         isValid: false,
         validationRisk: validation.riskLevel,
@@ -373,64 +473,21 @@ export async function POST(request: Request) {
     }
   }
 
-  // NOTE: The previous clientChecksum !== validation.checksum anti-cheat block was
-  // removed because it incorrectly compared a previously-loaded server hash against
-  // a newly modified game state. That comparison flagged every legitimate save
-  // (state_N vs state_N+1) as state_tampering and auto-locked users after 3 saves.
-  // The previous clientStateVersion !== server_state_version block was removed
-  // for the same reason — the client's claimed version is not trustworthy input.
-  // Cheat detection now relies SOLELY on:
-  //   1. validateGameState() — bounds + delta checks (server-side)
-  //   2. saveServerGameStateOptimistic() — server-internal optimistic lock
-  //      on state_version (any client-sent version is ignored).
-  // The clientChecksum + clientStateVersion request fields, serverStateHash
-  // storage, and stateHash response values are KEPT ONLY at the wire/storage
-  // boundary for backwards compatibility with the existing client — they are
-  // NOT part of the trusted server contract and are explicitly absent from
-  // the request body TypeScript type above.
+  // Server row is authoritative: copy only allow-listed client-owned fields
+  // (UI fields are never in the allow-list, so stripUIFields is implicit;
+  // it is still applied as defense-in-depth on the server-derived state).
+  const merge = mergeClientOwnedSyncFields(
+    serverFullState,
+    gameState as Record<string, unknown>,
+  );
+  const persistedFullState = stripUIFields(merge.state);
+  // FIX 9: server-stamp lastOnlineTimestamp from the DB clock.
+  persistedFullState.lastOnlineTimestamp = serverNowMs;
 
-  // ─── Extract + validate DB-writeable numeric fields at trust boundary ────
-  // Per RULES.md [SEC-011]: do not silently substitute defaults (e.g.
-  // `|| 0`) for required fields. extractValidatedSaveFields() throws on
-  // missing/invalid values; we catch and return 503. Defends the DB write
-  // path even if validateGameState() somehow allowed corrupt data through.
-  //
-  // CRIT-1 fix (2026-07-14): the unconditional `upsertServerGameState` below
-  // was a TOCTOU race vs concurrent writers (live-tick, offline-progress,
-  // market execute, action handlers). All of those use
-  // `saveServerGameStateOptimistic` with a `state_version` CAS. This route
-  // MUST use the same CAS guard. A no-row first-save still flows through
-  // `initializeGuestGameState` to seed the canonical row (with denormalized
-  // columns populated from full_state per Phase 12), then applies the
-  // client's validated payload via a single CAS update.
-  let currentVersion: number;
-  if (currentServerState) {
-    try {
-      currentVersion = Number(currentServerState.state_version);
-      if (!Number.isInteger(currentVersion) || currentVersion < 0) {
-        throw new Error(
-          `state_version invalid: ${currentServerState.state_version}`,
-        );
-      }
-    } catch (err) {
-      console.error("[GameStateAPI] state_version validation failed:", err);
-      return NextResponse.json(
-        {
-          error: "Invalid server state version",
-          code: "INVALID_STATE_VERSION",
-        },
-        { status: 503 },
-      );
-    }
-  } else {
-    // No prior row. state_version is implicitly 0 — the initializer writes
-    // the canonical row at version 0, then we CAS-update to 1 below.
-    currentVersion = 0;
-  }
-
+  // [SEC-011] defense-in-depth on the (server-derived) denormalized columns.
   let saveFields;
   try {
-    saveFields = extractValidatedSaveFields(gameState);
+    saveFields = extractValidatedSaveFields(persistedFullState);
   } catch (err) {
     console.error("[GameStateAPI] game state field validation failed:", err);
     return NextResponse.json(
@@ -438,100 +495,39 @@ export async function POST(request: Request) {
       { status: 503 },
     );
   }
-  const {
-    money,
-    totalMoneyEarned,
-    researchPoints,
-    buildingsCount,
-    gameTick,
-    gameSpeed,
-  } = saveFields;
+  const { money, totalMoneyEarned, researchPoints, buildingsCount, gameTick } =
+    saveFields;
 
-  // Phase 13 (2026-07-10, Option C) — defense-in-depth filter via the
-  // shared helper. Strips client-side UI fields (hydrated, activeTab,
-  // selectedBuilding, notifications, productionSnapshot) so a stale
-  // client cannot smuggle UI into the full_state JSONB blob.
-  const sanitizedFullState = stripUIFields(
-    gameState as Record<string, unknown>,
+  const stateHash = generateChecksum(persistedFullState);
+  const nextStateVersion = serverVersion + 1;
+  // CAS on the version the CLIENT snapshot was based on (== serverVersion,
+  // checked above). `game_speed` and `last_tick_at` are deliberately absent:
+  // speed changes only via set_game_speed, tick settlement only via
+  // applyElapsedTicks / offline-progress / live-tick.
+  const upsertData = await saveServerGameStateOptimistic(
+    userId,
+    clientStateVersion,
+    {
+      money,
+      total_money_earned: totalMoneyEarned,
+      research_points: researchPoints,
+      buildings: asFullState(persistedFullState.buildings),
+      buildings_count: buildingsCount,
+      completed_research: asFullState(persistedFullState.completedResearch),
+      resources: asFullState(persistedFullState.resources),
+      workers: asFullState(persistedFullState.workers),
+      game_tick: gameTick,
+      full_state: asFullState(persistedFullState),
+      state_hash: stateHash,
+      state_version: nextStateVersion,
+      last_saved_at: serverTimestamp,
+    },
   );
 
-  // FIX 9 (2026-07) — server-stamp `lastOnlineTimestamp` from the
-  // DB-authoritative clock (`serverTimestamp` from now_iso() RPC)
-  // so the anti-cheat tick-rate check in `gameStateValidator` has
-  // a fresh "last seen" anchor on every save. Without this,
-  // `currTime > prevTime` was false on the next save (or never
-  // set), and the rate check never ran. The server is the only
-  // source of truth for "when did this save land" — the client
-  // can fake a slow interval otherwise. We pass the parsed ms
-  // so downstream consumers (e.g. `applyElapsedTicks`) compare
-  // numeric ms values consistently.
-  sanitizedFullState.lastOnlineTimestamp = serverTimestamp
-    ? Date.parse(serverTimestamp)
-    : Date.now();
-
-  // Persist with optimistic locking (state_version CAS). Cloud save is not
-  // tick settlement — `last_tick_at` stays owned by applyElapsedTicks /
-  // offline-progress / live-tick paths after runServerTicks succeeds.
-  //
-  // First-save path: if no row exists yet, seed the canonical row via
-  // initializeGuestGameState (which writes denormalized cols from the
-  // canonical full_state per Phase 12), then immediately CAS-update with
-  // the client's validated payload. The 2-roundtrip cost is acceptable
-  // because first-save is a once-per-user event.
-  let baseVersion = currentVersion;
-  if (!currentServerState) {
-    const initialized = await initializeGuestGameState(userId);
-    if (!initialized) {
-      return NextResponse.json(
-        { error: "Failed to initialize game state", code: "STATE_INIT_FAILED" },
-        { status: 500 },
-      );
-    }
-    const initVersion = Number(initialized.state_version);
-    if (!Number.isInteger(initVersion) || initVersion < 0) {
-      return NextResponse.json(
-        {
-          error: "Invalid initial state version",
-          code: "INVALID_STATE_VERSION",
-        },
-        { status: 503 },
-      );
-    }
-    baseVersion = initVersion;
-  }
-
-  const nextStateVersion = baseVersion + 1;
-  const upsertData = await saveServerGameStateOptimistic(userId, baseVersion, {
-    money,
-    total_money_earned: totalMoneyEarned,
-    research_points: researchPoints,
-    buildings: asFullState(gameState.buildings),
-    buildings_count: buildingsCount,
-    completed_research: asFullState(gameState.completedResearch),
-    resources: asFullState(gameState.resources),
-    workers: asFullState(gameState.workers),
-    game_tick: gameTick,
-    game_speed: gameSpeed,
-    full_state: asFullState(sanitizedFullState),
-    state_hash: validation.checksum,
-    state_version: nextStateVersion,
-    last_saved_at: serverTimestamp,
-  });
-
   if (!upsertData) {
-    // CAS miss or DB error. Could be a concurrent live-tick / offline
-    // tick / market execute / action handler that beat us to the row.
-    // Reload the current authoritative server state and include it in
-    // the 409 body so CloudSyncService.save() can hydrate the client
-    // immediately. Without this, the client sets
-    // `isBlocked: MIGRATION_REJECTED` with a false "synced" notification
-    // but never actually overwrites its stale buildings/money with the
-    // server's authoritative state (BUG-073 follow-up to CRIT-1 fix).
-    let serverStateForClient: {
-      fullState?: Record<string, unknown>;
-      stateVersion?: number;
-      stateHash?: string;
-    } | null = null;
+    // CAS miss or DB error: a concurrent writer beat us. Return the fresh
+    // authoritative state so CloudSyncService.save() can hydrate (BUG-073).
+    let serverStateForClient: ConflictServerState | null = null;
     try {
       const currentRow = await loadServerGameStateLite(userId);
       if (currentRow) {
@@ -548,26 +544,18 @@ export async function POST(request: Request) {
         reloadErr,
       );
     }
+    return stateVersionConflictResponse(serverStateForClient);
+  }
 
-    return NextResponse.json(
-      {
-        error:
-          "State version conflict — server state changed. Re-fetch and retry.",
-        code: "STATE_VERSION_CONFLICT",
-        ...(serverStateForClient ? { serverState: serverStateForClient } : {}),
-      },
-      { status: 409 },
+  // Legacy player_progress projection mirrors the persisted full_state.
+  await syncPlayerProgressGameState(userId, persistedFullState);
+
+  if (merge.rejected.length > 0) {
+    console.warn(
+      `[GameStateAPI] user ${auth.userId} sync: invalid client-owned fields ignored: ${merge.rejected.join(", ")}`,
     );
   }
 
-  // Sync to player_progress for backwards compatibility (thin: user_id + game_state only).
-  // Uses sanitizedFullState (UI fields stripped) so the legacy column matches the
-  // server_game_state.full_state column and stale clients cannot smuggle UI in either place.
-  await syncPlayerProgressGameState(userId, sanitizedFullState);
-
-  // Audit log — values validated inside logActionAsync per [SEC-011].
-  // Use the validated save fields (already fail-closed above) rather
-  // than the raw client-supplied values.
   logActionAsync({
     userId: auth.userId,
     actionType: "save",
@@ -576,18 +564,22 @@ export async function POST(request: Request) {
       buildingsCount,
       riskLevel: validation.riskLevel,
       stateVersion: nextStateVersion,
+      appliedFields: merge.applied,
+      rejectedFields: merge.rejected,
     },
     gameTick,
     moneyAfter: money,
-    checksum: validation.checksum,
+    checksum: stateHash,
     isValid: validation.isValid,
     validationRisk: validation.riskLevel,
   });
 
   return NextResponse.json({
     saved: true,
-    stateHash: validation.checksum,
+    stateHash,
     stateVersion: nextStateVersion,
+    appliedFields: merge.applied,
+    rejectedFields: merge.rejected,
     validation: {
       isValid: validation.isValid,
       riskLevel: validation.riskLevel,
@@ -596,4 +588,24 @@ export async function POST(request: Request) {
         : {}),
     },
   });
+}
+
+interface ConflictServerState {
+  fullState?: Record<string, unknown>;
+  stateVersion?: number;
+  stateHash?: string;
+}
+
+function stateVersionConflictResponse(
+  serverState: ConflictServerState | null,
+): NextResponse {
+  return NextResponse.json(
+    {
+      error:
+        "State version conflict — server state changed. Re-fetch and retry.",
+      code: "STATE_VERSION_CONFLICT",
+      ...(serverState ? { serverState } : {}),
+    },
+    { status: 409 },
+  );
 }

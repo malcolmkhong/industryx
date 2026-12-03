@@ -24,6 +24,9 @@ export function createNewsActions(set: SetFn, get: GetFn) {
 
     getNewsLLMState: () => getLLMState(),
 
+    // COSMETIC / CLIENT-ONLY: rewrites headline text of server-provided
+    // market news (useServerMarket). No economy effect; not persisted —
+    // the next server market poll replaces `marketNews`.
     refreshNewsFromLLM: (updates: NewsLLMUpdate[]) => {
       const state = get();
       const updatedNews = state.marketNews.map((n: MarketNews) => {

@@ -22,16 +22,21 @@ export function getMegaProjectStartError(get: GetFn, project: MegaProject): stri
     return `Need ${req.prestige} prestiges! Have ${state.prestigeState.totalPrestiges}`;
   }
 
-  return null;
-}
-
-export function canMaintainMegaProjectStage(get: GetFn, project: MegaProject): boolean {
-  const state = get();
+  // UX pre-check mirroring the server rule (validators/megaProjects.ts):
+  // the whole requirement of the stage being started must be held. The
+  // server remains the authority; this only avoids a doomed round trip.
   const stage = project.stages[project.currentStage];
-  if (!stage || stage.completed) return false;
+  if (stage && Array.isArray(stage.requiredResources)) {
+    const resources = (state.resources ?? {}) as Record<string, number>;
+    for (const required of stage.requiredResources) {
+      const key = required.resource as string;
+      const raw = key === "money" ? state.money : resources[key];
+      const have = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+      if (have < required.amount) {
+        return `Not enough ${key} to start construction. Need ${required.amount}, have ${Math.floor(have)}`;
+      }
+    }
+  }
 
-  return stage.requiredResources.every((requirement) => {
-    if (requirement.resource === "money") return state.money >= requirement.amount;
-    return state.resources[requirement.resource] >= requirement.amount;
-  });
+  return null;
 }

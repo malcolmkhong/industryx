@@ -65,6 +65,10 @@ export function generateBuildingId(): string {
   return generateServerUuid("bld");
 }
 
+export function generateDroneId(): string {
+  return generateServerUuid("drn");
+}
+
 export function generateTransportLineId(
   transportType: string,
   fromBuildingId: string,

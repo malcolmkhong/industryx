@@ -83,13 +83,11 @@ export function createBuildingActions(set: SetFn, get: GetFn) {
         return;
       }
 
+      // stats is server-owned: the build mutator bumps factoriesBuilt.
       set({
         money: serverMoney,
         buildings: serverBuildings as BuildingInstance[],
-        stats: {
-          ...state.stats,
-          factoriesBuilt: state.stats.factoriesBuilt + 1,
-        },
+        ...(corrected?.stats ? { stats: corrected.stats as typeof state.stats } : {}),
       });
 
       soundEngine.play("buildingPlaced", "building");
@@ -99,7 +97,7 @@ export function createBuildingActions(set: SetFn, get: GetFn) {
           state.money - serverMoney,
         )}`,
       );
-      get().updateQuestProgress("build", 1, type);
+      // Quest progress is applied by the server for this action and arrives in the response (applyServerState).
     },
 
     upgradeBuilding: async (id: string) => {

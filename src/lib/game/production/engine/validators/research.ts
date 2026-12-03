@@ -54,6 +54,16 @@ export function validateResearchAction(
     };
   }
 
+  // A queued research was already paid for at queue time; starting it
+  // directly would charge it a second time. The queue promotes it when the
+  // active slot frees — or the player removes it (refund) and starts it.
+  if ((state.researchQueue ?? []).includes(researchId)) {
+    return {
+      valid: false,
+      error: `Research "${researchId}" is already queued (and paid). Remove it from the queue to start it directly.`,
+    };
+  }
+
   const cost = researchDef.cost;
   if (!Number.isFinite(cost) || cost < 0) {
     return {

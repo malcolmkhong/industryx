@@ -16,7 +16,8 @@
  */
 
 import { getDbClient } from '@/lib/db/access';
-import type { Database } from '@/lib/db/types';
+import { getServerNowISOOrNull } from '@/lib/auth/serverTime';
+import type { Database, Json } from '@/lib/db/types';
 
 type ServerMarketStateRow = Database['public']['Tables']['server_market_state']['Row'];
 type MarketPlayerPressureRow = Database['public']['Tables']['market_player_pressure']['Row'];
@@ -26,42 +27,91 @@ type MarketPlayerPressureRow = Database['public']['Tables']['market_player_press
 // ---------------------------------------------------------------------------
 
 /**
- * Read global market state — tick, prices, news, volatility.
+ * Read global market state — tick, prices (raw series), news, volatility,
+ * plus the persisted global market event (`active_global_event`, applied to
+ * quotes at read time by the caller; never serialized to players raw).
  * Used by /api/market/state GET.
- * Returns Pick<ServerMarketStateRow, 'tick' | 'prices' | 'news' | 'volatility'>.
  */
-export async function getMarketState(): Promise<Pick<ServerMarketStateRow, 'tick' | 'prices' | 'news' | 'volatility'> | null> {
+export type MarketStateSnapshot = Pick<ServerMarketStateRow, 'tick' | 'prices' | 'news' | 'volatility'> & {
+  /** Added by migration 20260718202318 (not yet in generated types). */
+  active_global_event?: Json | null;
+};
+
+export async function getMarketState(): Promise<MarketStateSnapshot | null> {
   const supabase = getDbClient();
   if (!supabase) return null;
 
   const { data, error } = await supabase
     .from('server_market_state')
-    .select('tick, prices, news, volatility')
+    .select('tick, prices, news, volatility, active_global_event')
     .eq('id', 1)
     .single();
 
   if (error || !data) return null;
-  return data;
+  return data as MarketStateSnapshot;
 }
 
 /**
  * Read full server_market_state row.
  * Used by /api/market/tick POST.
  */
-export async function getMarketStateFull(): Promise<ServerMarketStateRow | null> {
+export type ServerMarketStateFullRow = ServerMarketStateRow & {
+  /** Added by migration 20260718202318 (not yet in generated types). */
+  active_global_event?: Json | null;
+  global_event_cooldown_until?: string | null;
+  global_event_next_check_at?: string | null;
+};
+
+export async function getMarketStateFull(): Promise<ServerMarketStateFullRow | null> {
   const supabase = getDbClient();
   if (!supabase) return null;
 
   const { data, error } = await supabase
     .from('server_market_state')
     .select(
-      'id,tick,prices,base_prices,volatility,circuit_breakers,news,updated_at',
+      'id,tick,prices,base_prices,volatility,circuit_breakers,news,updated_at,active_global_event,global_event_cooldown_until,global_event_next_check_at',
     )
     .eq('id', 1)
     .single();
 
   if (error || !data) return null;
-  return data;
+  return data as ServerMarketStateFullRow;
+}
+
+/**
+ * Read the global-market event schedule row and active global templates.
+ * Used by /api/market/tick POST. Either field is null when its read failed;
+ * the scheduler then carries the stored event state forward (no new event).
+ */
+export async function getGlobalMarketEventRuntime(): Promise<{
+  scheduleRow: Record<string, unknown> | null;
+  templateRows: Record<string, unknown>[] | null;
+}> {
+  const supabase = getDbClient();
+  if (!supabase) return { scheduleRow: null, templateRows: null };
+
+  const [schedule, templates] = await Promise.all([
+    supabase
+      .from('global_market_event_schedule')
+      .select('id,check_interval_seconds,trigger_chance,max_active_events,cooldown_seconds')
+      .eq('id', 'global')
+      .maybeSingle(),
+    supabase
+      .from('game_config_event_templates')
+      .select(
+        'id,name,description,icon,scope,is_active,selection_weight,duration_unit,duration_min,duration_max,effects',
+      )
+      .eq('scope', 'global_market')
+      .eq('is_active', true),
+  ]);
+
+  return {
+    scheduleRow: schedule.error || !schedule.data ? null : (schedule.data as Record<string, unknown>),
+    templateRows:
+      templates.error || !Array.isArray(templates.data)
+        ? null
+        : (templates.data as Record<string, unknown>[]),
+  };
 }
 
 /**
@@ -112,9 +162,16 @@ export async function updateMarketNews(news: unknown): Promise<boolean> {
   const supabase = getDbClient();
   if (!supabase) return false;
 
+  // SERVER_TIME_AUDIT A8: updated_at comes from the DB clock, never Node.
+  const nowIso = await getServerNowISOOrNull(supabase);
+  if (!nowIso) {
+    console.error('[market] Failed to update news: DB clock unavailable');
+    return false;
+  }
+
   const { error } = await supabase
     .from('server_market_state')
-    .update({ news, updated_at: new Date().toISOString() })
+    .update({ news, updated_at: nowIso })
     .eq('id', 1);
 
   if (error) {
@@ -142,15 +199,31 @@ export interface MarketStateWithConfig {
  * payload. Used by /api/admin/market/overview for resource overview.
  */
 export async function getLatestMarketStateExtended(): Promise<MarketStateWithConfig | null> {
+  const result = await loadLatestMarketStateExtended();
+  return result.ok ? result.state : null;
+}
+
+/**
+ * Same read as `getLatestMarketStateExtended`, but distinguishes "no row"
+ * (`ok: true, state: null`) from a database failure (`ok: false`) so
+ * mutation callers can fail closed instead of treating errors as empty.
+ */
+export async function loadLatestMarketStateExtended(): Promise<
+  { ok: true; state: MarketStateWithConfig | null } | { ok: false }
+> {
   const supabase = getDbClient();
-  if (!supabase) return null;
-  const { data } = await supabase
+  if (!supabase) return { ok: false };
+  const { data, error } = await supabase
     .from('server_market_state')
     .select('tick, prices, base_prices, volatility, circuit_breakers, news, updated_at')
     .order('tick', { ascending: false })
     .limit(1)
     .maybeSingle();
-  return (data as MarketStateWithConfig | null) ?? null;
+  if (error) {
+    console.error('[MarketDB] Failed to load market state:', error.message);
+    return { ok: false };
+  }
+  return { ok: true, state: (data as MarketStateWithConfig | null) ?? null };
 }
 
 export async function getLatestMarketTickAndBreakers(): Promise<{
@@ -174,12 +247,17 @@ export async function getLatestMarketTickAndBreakers(): Promise<{
 
 export async function updateMarketCircuitBreakers(
   breakers: Record<string, unknown>,
+  /** DB-clock timestamp already read by the caller (avoids a second RPC). */
+  nowIsoOverride?: string,
 ): Promise<boolean> {
   const supabase = getDbClient();
   if (!supabase) return false;
+  // SERVER_TIME_AUDIT A8: updated_at from the DB clock; fail closed without it.
+  const nowIso = nowIsoOverride ?? (await getServerNowISOOrNull(supabase));
+  if (!nowIso) return false;
   const { error } = await supabase
     .from('server_market_state')
-    .update({ circuit_breakers: breakers, updated_at: new Date().toISOString() })
+    .update({ circuit_breakers: breakers, updated_at: nowIso })
     .eq('id', 1);
   return !error;
 }

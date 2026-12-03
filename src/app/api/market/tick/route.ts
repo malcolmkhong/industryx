@@ -2,6 +2,7 @@
 // POST /api/market/tick
 // Thin proxy to the same apply_market_tick RPC the Cloudflare Worker uses.
 // Useful for manual debugging and dev triggers.
+// Auth: requires `Authorization: Bearer <CRON_SECRET>` (T5).
 //
 // Per the architecture rules:
 //   - Next.js route EXECUTES the simulation LOCALLY (same TypeScript port of
@@ -19,9 +20,14 @@ import {
   getAllPlayerPressure,
   getAllSupplyDemand,
   updateMarketNews,
+  getGlobalMarketEventRuntime,
 } from '@/lib/db/game/market';
 import { getBalance } from '@/lib/game/config/balance/balanceConfig';
 import { ensureConfigLoaded } from '@/lib/game/config/server/configLoader.server';
+import { requireCronSecret } from '@/lib/auth/cronAuth.server';
+import { getServerNowISOOrNull } from '@/lib/auth/serverTime';
+// Shared with the Cloudflare markettick worker (single lifecycle implementation).
+import { resolveGlobalMarketEventTick } from '../../../../../cloudflare/markettick/shared/globalMarketEventScheduler.js';
 
 // Phase 3 F3: market simulation constants moved to balanceConfig.ts (single source of truth).
 // Defaults match prior behavior. Operators can tune via Supabase overrides.
@@ -216,7 +222,13 @@ function newsFromEvent(
   };
 }
 
-export async function POST() {
+export async function POST(request: Request) {
+  // T5: the global market clock must not be driven by anonymous callers.
+  // Require `Authorization: Bearer <CRON_SECRET>` (constant-time compare);
+  // fail closed with 503 when the secret is not configured, 401 otherwise.
+  const authError = requireCronSecret(request);
+  if (authError) return authError;
+
   // Phase 3 F3: pull balance overrides BEFORE touching DB. Fail-closed
   // per RULES.md [SEC-002] / [ARC-011]: if Supabase is unreachable, refuse
   // the request. do NOT swallow and fall back to code-level defaults.
@@ -238,8 +250,25 @@ export async function POST() {
   }
 
   try {
-    // 1. Read current state
+    // 1. Read current state. A failed read must not be treated as a first
+    //    tick (reseed + p_tick=1) — refuse instead (audit A12).
     const stateData = await getMarketStateFull();
+    if (!stateData || !Number.isSafeInteger(stateData.tick) || stateData.tick < 0) {
+      return NextResponse.json(
+        { error: 'Market state unavailable', code: 'MARKET_STATE_UNAVAILABLE' },
+        { status: 503 },
+      );
+    }
+
+    // 1b. Authoritative DB clock for the global-event lifecycle (never Node time).
+    const nowIso = await getServerNowISOOrNull(supabase);
+    const nowMs = nowIso === null ? Number.NaN : Date.parse(nowIso);
+    if (!Number.isFinite(nowMs)) {
+      return NextResponse.json(
+        { error: 'Server time unavailable', code: 'SERVER_TIME_UNAVAILABLE' },
+        { status: 503 },
+      );
+    }
 
     // 2. Read player pressure
     const pressureRows = await getAllPlayerPressure();
@@ -267,7 +296,7 @@ export async function POST() {
     }
 
     // 4. Get or initialize prices
-    let prices = (stateData?.prices as unknown as MarketPrice[]) || [];
+    let prices = (stateData.prices as unknown as MarketPrice[]) || [];
     if (!Array.isArray(prices) || prices.length === 0) {
       prices = [
         { resource: 'iron', currentPrice: 5, basePrice: 5, trend: 'stable', volume: 0 },
@@ -276,8 +305,8 @@ export async function POST() {
     }
 
     // 5. Run simulation LOCALLY (same logic as Cloudflare Worker marketEngine.js)
-    const breakers = (stateData?.circuit_breakers as unknown as Record<string, BreakerState>) || {};
-    const result = marketTick(prices, pressure, stateData?.volatility || 0, breakers);
+    const breakers = (stateData.circuit_breakers as unknown as Record<string, BreakerState>) || {};
+    const result = marketTick(prices, pressure, stateData.volatility || 0, breakers);
 
     // 5b. Clamp computed prices to within 50% of basePrice.
     //     The RPC (apply_market_tick) validates ABS((current - base) / base) <= 0.50
@@ -296,7 +325,20 @@ export async function POST() {
     //    The RPC: validates bounds, increments tick atomically, writes
     //    game_config_market_history, clears market_player_pressure.
     //    No direct REST write to server_market_state here.
-    const newTick = (stateData?.tick || 0) + 1;
+    // 5c. Advance the global market event lifecycle (same code as the worker).
+    const runtime = await getGlobalMarketEventRuntime();
+    const globalEvent = resolveGlobalMarketEventTick({
+      state: stateData,
+      scheduleRow: runtime.scheduleRow,
+      templateRows: runtime.templateRows,
+      nowMs,
+      random: Math.random,
+    });
+    if (globalEvent.degraded) {
+      console.warn('[MarketTick] global event scheduler degraded:', globalEvent.reason);
+    }
+
+    const newTick = stateData.tick + 1;
     const { data: rpcSummary, error: rpcError } = await supabase.rpc(
       'apply_market_tick',
       {
@@ -305,6 +347,9 @@ export async function POST() {
         p_events: result.events as unknown as Record<string, unknown>[],
         p_volatility: result.volatility,
         p_breakers: result.breakers as unknown as Record<string, unknown>,
+        p_active_global_event: globalEvent.activeEvent,
+        p_global_event_cooldown_until: globalEvent.cooldownUntil,
+        p_global_event_next_check_at: globalEvent.nextCheckAt,
       }
     );
 
@@ -316,7 +361,7 @@ export async function POST() {
           events: result.events.length,
           headlines: 0,
           volatility: result.volatility,
-          error: rpcError.message,
+          error: 'tick_rejected',
         },
         { status: 409 } // Conflict — another caller beat us to this tick
       );

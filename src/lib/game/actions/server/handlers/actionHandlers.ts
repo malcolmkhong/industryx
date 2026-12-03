@@ -8,16 +8,26 @@ import {
 } from "./buildings";
 import { handleFulfillContractAction } from "./contracts";
 import {
+  handleBuyDroneAction,
   handleCollectDroneAction,
   handleStartDroneMissionAction,
+  handleUpgradeDroneAction,
 } from "./drones";
+import { handleLoadBlueprintAction } from "./blueprints";
+import {
+  handleContributeMegaProjectAction,
+  handleStartMegaProjectAction,
+} from "./megaProjects";
 import { handleBuyAction, handleSellAction } from "./market";
-import { handleCollectPayoutAction } from "./payouts";
+import {
+  handleCollectPayoutAction,
+  handleSetPayoutAutoCollectAction,
+} from "./payouts";
 import { handlePrestigeAction } from "./prestige";
 import { handleClaimQuestAction } from "./quests";
 import { handleClaimDailyRewardAction } from "./rewards";
 import { handleAddResearchToQueueAction, handleCancelResearchAction, handleRemoveResearchFromQueueAction, handleResearchAction } from "./research";
-import { handleSetGameSpeed } from "./speed";
+import { handleSetGameSpeed, type SpeedHandlerServerState } from "./speed";
 import { handleUpgradeStorageAction } from "./storage";
 import {
   handleTransportAction,
@@ -34,7 +44,8 @@ interface DispatchActionInput {
   payload: Record<string, unknown>;
   gameState: Partial<GameState>;
   config: GameConfig;
-  serverState: { state_version: number };
+  /** Post-settlement row (`activeServerState`), see SpeedHandlerServerState. */
+  serverState: SpeedHandlerServerState;
   userId: string;
 }
 
@@ -79,6 +90,8 @@ export function dispatchAction({
       return handleUpgradeWorkerAction(payload, gameState);
     case "collect_payout":
       return handleCollectPayoutAction(gameState);
+    case "set_payout_auto_collect":
+      return handleSetPayoutAutoCollectAction(payload, gameState);
     case "claim_quest":
       return handleClaimQuestAction(payload, gameState);
     case "claim_daily_reward":
@@ -86,13 +99,23 @@ export function dispatchAction({
     case "fulfill_contract":
       return handleFulfillContractAction(payload, gameState);
     case "start_drone_mission":
-      return handleStartDroneMissionAction(payload, gameState);
+      return handleStartDroneMissionAction(payload, gameState, config);
     case "collect_drone":
-      return handleCollectDroneAction(payload, gameState);
+      return handleCollectDroneAction(payload, gameState, config);
     case "upgrade_transport_line":
       return handleUpgradeTransportLineAction(payload, gameState, config);
     case "do_prestige":
       return handlePrestigeAction(payload, gameState);
+    case "buy_drone":
+      return handleBuyDroneAction(gameState);
+    case "upgrade_drone":
+      return handleUpgradeDroneAction(payload, gameState);
+    case "load_blueprint":
+      return handleLoadBlueprintAction(payload, gameState, config);
+    case "start_mega_project":
+      return handleStartMegaProjectAction(payload, gameState, config);
+    case "contribute_mega_project":
+      return handleContributeMegaProjectAction(payload, gameState, config);
     default:
       return { valid: false, error: `Unhandled action: ${action}` };
   }

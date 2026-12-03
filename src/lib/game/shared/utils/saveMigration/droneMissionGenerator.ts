@@ -5,14 +5,28 @@
 // from saveMigration.ts for responsibility isolation.
 // ============================================
 
-import type { GameState, ResourceType, DroneMission } from "../../types/types";
-import { BUILDING_DEFS } from "../../../config/configCache";
+import type {
+  BuildingDefinition,
+  GameState,
+  ResourceType,
+  DroneMission,
+} from "../../types/types";
+import { BUILDING_DEFS as CACHED_BUILDING_DEFS } from "../../../config/configCache";
 import { getBalance } from "../../../config/balance/balanceConfig";
 
 // --- Drone Mission Generator ---
+/**
+ * Derive the drone mission catalog from game state.
+ *
+ * `buildingDefs` defaults to the runtime config cache (client). Server
+ * callers pass the Supabase-loaded action config so the catalog is derived
+ * from server-owned definitions only (T4: never trust client mission data).
+ */
 export function generateDroneMissionsFromState(
-  state: GameState,
+  state: Pick<GameState, "buildings">,
+  buildingDefs: Readonly<Record<string, BuildingDefinition | undefined>> = CACHED_BUILDING_DEFS,
 ): DroneMission[] {
+  const BUILDING_DEFS = buildingDefs;
   const missions: DroneMission[] = [];
   const buildingTypes = [...new Set(state.buildings.map((b) => b.type))];
 

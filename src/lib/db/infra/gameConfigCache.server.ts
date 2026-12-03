@@ -20,7 +20,7 @@
 // This module:
 //
 //   • Stores the full `FetchConfigResult` in Redis under
-//     `cache:game-config:v1`.
+//     `cache:game-config:v2`.
 //   • Provides `invalidateGameConfigCache()` for the admin
 //     config write path (wired in `tableRows.ts`).
 //   • Has a 1-hour safety-net TTL: if invalidation fails for any
@@ -40,7 +40,7 @@
 import { kv } from "@vercel/kv";
 import type { FetchConfigResult } from "@/lib/db/config/serverConfigFetcher";
 
-const CACHE_KEY = "cache:game-config:v1";
+const CACHE_KEY = "cache:game-config:v2";
 const CACHE_TTL_SECONDS = 60 * 60; // 1 hour safety net
 
 // ─── Test seam ──────────────────────────────────────────────────────

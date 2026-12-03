@@ -110,6 +110,12 @@ export interface MegaProject {
   stages: MegaProjectStage[];
   currentStage: number;
   progress: number; // 0-1 for current stage
+  /**
+   * Server game tick at which the current stage began construction.
+   * Written only by the server mega-project actions; the stage can be
+   * completed once `gameTick - stageStartedTick >= stage.timeRequired`.
+   */
+  stageStartedTick?: number;
   active: boolean;
   completed: boolean;
   bonus: {

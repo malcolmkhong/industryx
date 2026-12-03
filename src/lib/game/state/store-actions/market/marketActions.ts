@@ -33,8 +33,9 @@ export function createMarketActions(set: SetFn, get: GetFn) {
         console.warn("[Market] sellResource pressure report failed:", err),
       );
 
-      // Phase 6: server-authoritative sell. Server reads price from
-      // state.market (immune to client tampering), computes revenue with
+      // Phase 6: server-authoritative sell. Server prices from the live
+      // global market (market_state), never the player's saved
+      // full_state.market or this client (immune to tampering), computes revenue with
       // server-side sellMultiplier, validates resource affordability,
       // and returns authoritative post-sell state.
       const validation = await import("../../../actions/client/actionValidator").then((m) =>
@@ -106,7 +107,7 @@ export function createMarketActions(set: SetFn, get: GetFn) {
         "success",
         `Sold ${formatNumber(amount)} ${RESOURCE_META[resource].name} for $${formatNumber(serverMoney - state.money)}`,
       );
-      get().updateQuestProgress("sell", 1);
+      // Quest progress is applied by the server for this action and arrives in the response (applyServerState).
       // Phase 3 F5: schedule delayed price-impact check.
       notifyTradeImpactIfMoved(resource, effectivePrice);
     },
@@ -125,8 +126,9 @@ export function createMarketActions(set: SetFn, get: GetFn) {
         console.warn("[Market] buyResource pressure report failed:", err),
       );
 
-      // Phase 6: server-authoritative buy. Server reads price from
-      // state.market, computes cost with markup, validates affordability
+      // Phase 6: server-authoritative buy. Server prices from the live
+      // global market (market_state), not the player's saved full_state.market,
+      // computes cost with markup, validates affordability
       // AND storage capacity, and returns authoritative post-buy state.
       const validation = await import("../../../actions/client/actionValidator").then((m) =>
         m.validateActionWithServer("buy", { resource, amount }, generateId()),
@@ -184,12 +186,25 @@ export function createMarketActions(set: SetFn, get: GetFn) {
     // Store response adapter for the legacy trade-execute response shape.
     // The panel previously called `useGameStore.setState({ resources: ... })`
     // directly, bypassing the action boundary (STO-003). This action
-    // applies the server-authoritative resources plus a tradesCompleted
-    // stat bump. Components call this action instead of touching setState
-    // directly.
-    applyTradeResources: (updatedResources: Record<string, number>) => {
+    // applies the server-authoritative resources and the server-owned
+    // tradesCompleted counter. Components call this action instead of
+    // touching setState directly.
+    // Server-owned stat: /api/market/trades/execute increments
+    // `full_state.stats.tradesCompleted` atomically with the trade and
+    // returns the new value. The client never counts locally; if the
+    // response lacks a valid value, the current counter is kept as-is.
+    applyTradeResources: (
+      updatedResources: Record<string, number>,
+      serverTradesCompleted?: number,
+    ) => {
       const state = get();
-      const tradesCompleted = (state.stats?.tradesCompleted ?? 0) + 1;
+      const currentTradesCompleted = state.stats?.tradesCompleted ?? 0;
+      const tradesCompleted =
+        typeof serverTradesCompleted === 'number' &&
+        Number.isInteger(serverTradesCompleted) &&
+        serverTradesCompleted >= 0
+          ? serverTradesCompleted
+          : currentTradesCompleted;
       set({
         resources: updatedResources,
         stats: {

@@ -47,6 +47,17 @@ export function vrange(min: number, max: number): Validator {
   };
 }
 
+export function vinteger(min: number, max: number): Validator {
+  const inRange = vrange(min, max);
+  return (v: unknown) => {
+    const r = inRange(v);
+    if (!r.ok) return r;
+    return Number.isInteger(v)
+      ? { ok: true }
+      : { ok: false, reason: `not an integer (got ${String(v)})` };
+  };
+}
+
 /**
  * Leaf validator for per-type endgame income: a plain object with three
  * finite, non-negative numeric rates. Used by `endgame` keys in
@@ -156,6 +167,15 @@ export const BALANCE_VALIDATORS: Record<string, Record<string, Validator>> = {
     capacityUpgradeCoeff: vrange(0, 1),
     fuelEfficiencyUpgradeCoeff: vrange(0, 1),
     speedUpgradeCoeff: vrange(0, 1),
+  },
+  droneFleet: {
+    purchaseCostPerOwned: vrange(0, 1e12),
+    // Each drone is persisted in full_state on every write: keep bounded.
+    maxFleetSize: vinteger(1, 200),
+    maxUpgradeLevel: vinteger(1, 100),
+    speedUpgradeCostPerLevel: vrange(0, 1e12),
+    capacityUpgradeCostPerLevel: vrange(0, 1e12),
+    fuelEfficiencyUpgradeCostPerLevel: vrange(0, 1e12),
   },
   storage: {
     upgradeCostExponent: vrange(1, 5),
@@ -308,8 +328,17 @@ export function validateBalanceOverrides(overrides: Record<string, unknown>): {
   return { valid: errors.length === 0, errors };
 }
 
+/**
+ * Top-level keys that are validated when present but not yet required for
+ * the whole balance to load. Each consumer of an optional key MUST fail
+ * closed on its own when the key is absent (see `getDroneFleetRules`).
+ * Use only for staged rollouts of a new seed row; promote to required once
+ * the migration is applied everywhere.
+ */
+export const OPTIONAL_BALANCE_KEYS: ReadonlySet<string> = new Set(["droneFleet"]);
+
 export const REQUIRED_BALANCE_KEYS: ReadonlySet<string> = new Set(
-  Object.keys(BALANCE_VALIDATORS),
+  Object.keys(BALANCE_VALIDATORS).filter((k) => !OPTIONAL_BALANCE_KEYS.has(k)),
 );
 
 export function validateCompleteBalance(complete: unknown): {

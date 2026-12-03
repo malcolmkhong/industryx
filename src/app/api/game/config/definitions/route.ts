@@ -60,12 +60,14 @@ export async function GET() {
     const result = await fetchGameConfigFromSupabase();
 
     if (!result.config) {
+      // Per-table DB error text stays server-side; this endpoint is public.
+      console.error(
+        "[/api/game/config/definitions] Critical config failed to load:",
+        result.partialErrors,
+      );
       return NextResponse.json(
         {
-          error:
-            result.partialErrors.join("; ") ||
-            "Critical game config failed to load",
-          partialErrors: result.partialErrors,
+          error: "Critical game config failed to load",
           buildings: {},
           resources: {},
           research: [],
@@ -90,7 +92,6 @@ export async function GET() {
           source: "fallback",
         } as GameConfig & {
           idMigrationMap: Record<string, string | string[]>;
-          partialErrors: string[];
         },
         { status: 503 },
       );
@@ -102,11 +103,16 @@ export async function GET() {
       idMigrationMap: result.idMigrationMap,
     } as GameConfig & { idMigrationMap: Record<string, string | string[]> };
 
-    // Non-critical tables failed — surface partial-errors in payload.
+    // Non-critical tables failed — log the detail, flag the payload as
+    // partial without exposing DB error text, and don't cache it.
     if (result.partialErrors.length > 0) {
+      console.error(
+        "[/api/game/config/definitions] Partial config load:",
+        result.partialErrors,
+      );
       return NextResponse.json({
         ...payload,
-        partialErrors: result.partialErrors,
+        partial: true,
       });
     }
 

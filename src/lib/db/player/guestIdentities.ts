@@ -5,8 +5,6 @@
  * Note: /api/auth/recover-by-device and /api/auth/initialize-guest
  * were never deployed as standalone routes — both are subsumed by
  * /api/auth/guest/quickstart which calls helpers in this module directly.
- * (link-identity + confirm-link use this module
- * for read paths; their write paths live in db/merge.ts.)
  *
  * Table purpose: device_id <-> user_id mapping for guest recovery.
  *   - `device_id` is the PRIMARY recovery signal.
@@ -170,7 +168,7 @@ export async function findIdentitiesByUserId(
  * Returns null on any database error. Callers handle the null path —
  * callers that hit the migration 054 partial unique index MUST pre-check
  * via findIdentityByFingerprint() to determine whether the conflict is
- * "expected" (fingerprint claimed by another user, defer to confirm-link)
+ * "expected" (fingerprint claimed by another user)
  * or "unexpected" (real DB error).
  */
 export async function insertGuestIdentity(
@@ -349,73 +347,4 @@ export async function deleteIdentitiesByUserId(
     return 0;
   }
   return (data ?? []).length;
-}
-
-/**
- * Per-user tables reassigned from old guest → new anon during claim-guest.
- * Each update is independent — a failure in one table does not block others.
- */
-export const REASSIGNABLE_TABLES = [
-  "server_game_state",
-  "player_progress",
-  "player_actions",
-  "player_sessions",
-  "market_player_pressure",
-  "leaderboard_entries",
-  "support_tickets",
-] as const;
-
-export interface ReassignResult {
-  table: string;
-  ok: boolean;
-  rows: number;
-  error?: string;
-}
-
-/**
- * Reassign ownership of every per-user table from `oldUserId` to `newUserId`.
- * Returns a per-table report (ok + rows + optional error).
- *
- * Intentionally NOT a single transaction — claim-guest tolerates partial
- * success because each table is idempotent and the old identity is already
- * marked superseded.
- */
-export async function reassignUserData(
-  oldUserId: string,
-  newUserId: string,
-): Promise<ReassignResult[]> {
-  const supabase = await getDbClient();
-  if (!supabase) {
-    return REASSIGNABLE_TABLES.map((table) => ({
-      table,
-      ok: false,
-      rows: 0,
-      error: "Supabase service-role client not configured",
-    }));
-  }
-  const results: ReassignResult[] = [];
-  for (const table of REASSIGNABLE_TABLES) {
-    // Sequential by design: each table update must report its own error
-    // (via `results.push`) so the caller can decide whether to continue
-    // or roll back. Parallelizing would lose per-table error context.
-    // eslint-disable-next-line no-await-in-loop
-    const { data, error } = await supabase
-      .from(table)
-      .update({ user_id: newUserId })
-      .eq("user_id", oldUserId)
-      .select("user_id");
-    results.push({
-      table,
-      ok: !error,
-      rows: data?.length ?? 0,
-      ...(error ? { error: error.message } : {}),
-    });
-    if (error) {
-      console.error(
-        `[guestIdentities] reassignUserData: ${table} failed (old=${oldUserId}, new=${newUserId}):`,
-        error.message,
-      );
-    }
-  }
-  return results;
 }

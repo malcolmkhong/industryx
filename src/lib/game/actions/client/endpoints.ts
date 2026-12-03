@@ -19,6 +19,7 @@ const ACTION_ENDPOINTS: Record<string, string> = {
   assign_worker: "/api/game/actions/assign-worker",
   upgrade_worker: "/api/game/actions/upgrade-worker",
   collect_payout: "/api/game/actions/collect-payout",
+  set_payout_auto_collect: "/api/game/actions/set-payout-auto-collect",
   claim_quest: "/api/game/actions/claim-quest",
   claim_daily_reward: "/api/game/actions/claim-daily-reward",
   fulfill_contract: "/api/game/actions/fulfill-contract",
@@ -26,6 +27,11 @@ const ACTION_ENDPOINTS: Record<string, string> = {
   collect_drone: "/api/game/actions/collect-drone",
   upgrade_transport_line: "/api/game/actions/upgrade-transport-line",
   do_prestige: "/api/game/actions/prestige",
+  buy_drone: "/api/game/actions/buy-drone",
+  upgrade_drone: "/api/game/actions/upgrade-drone",
+  load_blueprint: "/api/game/actions/load-blueprint",
+  start_mega_project: "/api/game/actions/start-mega-project",
+  contribute_mega_project: "/api/game/actions/contribute-mega-project",
 };
 
 export function actionEndpoint(actionType: string): string {

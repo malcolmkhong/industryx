@@ -81,11 +81,22 @@ export function finalizeActionResponse(
     rejectionReason: result.valid ? undefined : result.error,
   });
 
+  // Server-only `httpStatus` never reaches the client body (`afterCommit`
+  // is stripped by the dispatcher; functions are not JSON-serializable).
+  const { httpStatus, ...publicResult } = result;
   const responseBody = responseCorrectedState
-    ? { ...result, correctedState: responseCorrectedState }
-    : result;
+    ? { ...publicResult, correctedState: responseCorrectedState }
+    : publicResult;
+
+  // Only rejected results may carry a non-2xx status (e.g. 503 when the
+  // DB clock is unavailable); successes always return 200.
+  const status =
+    !result.valid && typeof httpStatus === "number" && httpStatus >= 400
+      ? httpStatus
+      : 200;
 
   return NextResponse.json(responseBody, {
+    status,
     headers: actionTimingHeaders(startedAt),
   });
 }

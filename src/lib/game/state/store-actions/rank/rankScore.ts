@@ -1,4 +1,5 @@
 import { RANK_THRESHOLDS } from "../../../config/configCache";
+import { normalizeRankThresholds } from "../../../progression/rank/rankProgress";
 import type { GetFn } from "../_actionTypes";
 
 const FALLBACK_RANK = {
@@ -45,8 +46,11 @@ function buildRankResult(
 }
 
 function getRankThresholds(): RankThreshold[] {
-  const thresholds = Array.isArray(RANK_THRESHOLDS) ? RANK_THRESHOLDS : [];
-  const validThresholds = thresholds.filter(isRankThreshold);
+  // Normalize (drop malformed/duplicate rows, sort ascending by minScore)
+  // before the top-down lookup below, which assumes ascending order.
+  const validThresholds = normalizeRankThresholds(RANK_THRESHOLDS).filter(
+    isRankThreshold,
+  );
 
   return validThresholds.length > 0 ? validThresholds : [FALLBACK_RANK];
 }

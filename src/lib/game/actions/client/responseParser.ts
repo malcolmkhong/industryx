@@ -5,6 +5,7 @@
 "use client";
 
 import { applyServerState } from "../../state/store";
+import { readResponseStateVersion } from "../../state/serverStateOrdering";
 import type { ServerGameData } from "@/lib/game/shared/types/types";
 
 export interface ParsedActionResponse {
@@ -36,7 +37,12 @@ export function parseActionResponse(data: {
       ? (data.correctedState as Record<string, unknown>)
       : undefined;
   if (serverCorrected) {
-    applyServerState(serverCorrected);
+    // T11: ordering guard + CAS base for the next cloud save. The version
+    // may be on the response body or inside correctedState.
+    applyServerState(serverCorrected, undefined, {
+      stateVersion:
+        readResponseStateVersion(data) ?? readResponseStateVersion(serverCorrected),
+    });
   }
   // Phase 13: correctedState is strictly Partial<ServerGameData>.
   // The server returns server-authoritative data only — no UI fields.

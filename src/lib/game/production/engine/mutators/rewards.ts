@@ -1,26 +1,32 @@
 // Server-authoritative daily reward claim mutation.
 //
-// Assumes validator verified: day in [1,7], weeklyRewards has unclaimed entry
-// for that day.
+// Assumes `validateClaimDailyReward` succeeded and passes its result in:
+// the (possibly reset) weekly track, the claimed slot index, and the
+// server-computed streak. All of these are written into
+// `loginStreak` in the same corrected-state patch, so they are persisted
+// by the same versioned (CAS) write as the payout.
 //
 // The amount is NOT taken from the (possibly client-tampered)
 // `weeklyRewards[i].amount`. The caller must pass a server-authoritative
 // `rewardAmountOverride` (typically `WEEKLY_DAILY_REWARDS[day].amount`).
-// This prevents the client from inflating the payout by editing their
-// store.
 
-import type { ServerGameData } from "../../../shared/types/types";
+import type { DailyReward, ServerGameData } from "../../../shared/types/types";
 
 export interface ClaimDailyRewardMutationInput {
   day: number;
   rewardIdx: number;
   rewardResource: string | null;
   // Server-anchored UTC date (YYYY-MM-DD) — the source of truth for
-  // when this claim happened. Recorded into `loginStreak.lastLoginDate`
-  // so subsequent client reads agree with server time.
+  // when this claim happened. Recorded into `loginStreak.lastLoginDate`.
   claimDate: string;
   multiplier: number;
   rewardAmountOverride: number;
+  /** Weekly track from the validator (reset after day 7 / missed day). */
+  weeklyRewards: DailyReward[];
+  /** Server-computed streak values persisted with the claim. */
+  currentStreak: number;
+  longestStreak: number;
+  totalLogins: number;
 }
 
 export function applyClaimDailyRewardMutation(
@@ -34,8 +40,11 @@ export function applyClaimDailyRewardMutation(
     claimDate,
     multiplier,
     rewardAmountOverride,
+    weeklyRewards,
+    currentStreak,
+    longestStreak,
+    totalLogins,
   } = input;
-  const weeklyRewards = state.loginStreak?.weeklyRewards ?? [];
   const reward = weeklyRewards[rewardIdx];
 
   const money = state.money ?? 0;
@@ -53,18 +62,14 @@ export function applyClaimDailyRewardMutation(
   );
 
   const nextLoginStreak = {
-    ...(state.loginStreak ?? {
-      currentStreak: 0,
-      longestStreak: 0,
-      lastLoginDate: "",
-      totalLogins: 0,
-    }),
-    // Server-time-anchored lastLoginDate so the day boundary matches
-    // what the next claim sees from now_iso().
+    currentStreak,
+    longestStreak,
+    totalLogins,
+    // Server-time-anchored lastLoginDate: the once-per-UTC-day gate
+    // compares the next claim's now_iso() date against this value.
     lastLoginDate: claimDate,
     weeklyRewards: updatedWeeklyRewards,
   };
-
   const corrected: Record<string, unknown> = {
     loginStreak: nextLoginStreak,
   };

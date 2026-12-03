@@ -1,11 +1,18 @@
 import type { BuildingDefinition, ResourceAmount } from "../../shared/types/types";
-import type { ClientPowerBalance } from "../balance/balanceTypes";
+import type { ClientPowerBalance, GameBalanceConfig } from "../balance/balanceTypes";
 
 export type ClientBalanceConfig = {
   tradeCommissionRate: number;
   tradeCooldownSeconds: number;
   workerLevelUpXpBase: number;
   autoSellThresholdRatio: number;
+  /**
+   * Display copy of the server drone fleet prices/caps
+   * (`game_config_balance.droneFleet`). Present only when the row exists and
+   * every field validates; absent means "prices unavailable" on the client.
+   * The server still charges from its own loaded rules.
+   */
+  droneFleet?: NonNullable<GameBalanceConfig["droneFleet"]>;
 } & Partial<ClientPowerBalance>;
 
 export interface GameConfig {

@@ -27,10 +27,16 @@ export type ValidatedActionType =
   | "claim_quest"
   | "upgrade_storage"
   | "collect_payout"
+  | "set_payout_auto_collect"
   | "fulfill_contract"
   | "claim_daily_reward"
   | "upgrade_transport_line"
-  | "upgrade_worker";
+  | "upgrade_worker"
+  | "buy_drone"
+  | "upgrade_drone"
+  | "load_blueprint"
+  | "start_mega_project"
+  | "contribute_mega_project";
 
 export interface ValidatedActionResult {
   approved: boolean;
@@ -71,8 +77,14 @@ export const ACTIONS_WITH_SERVER_STATE = new Set<ValidatedActionType>([
   "claim_quest",
   "upgrade_storage",
   "collect_payout",
+  "set_payout_auto_collect",
   "fulfill_contract",
   "claim_daily_reward",
   "upgrade_transport_line",
   "upgrade_worker",
+  "buy_drone",
+  "upgrade_drone",
+  "load_blueprint",
+  "start_mega_project",
+  "contribute_mega_project",
 ]);

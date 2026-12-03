@@ -43,8 +43,23 @@ import { createRankActions } from "./store-actions/rank";
 import { createNewsActions } from "./store-actions/news";
 import type { GameStore } from "./store-types";
 import type { ProductionSnapshot } from "@/lib/game/production/productionCalculator";
+import {
+  decideServerStateOrder,
+  normalizeStateVersion,
+  notifyServerStateVersionApplied,
+  type ApplyServerStateOptions,
+} from "./serverStateOrdering";
+
+export type { ApplyServerStateOptions } from "./serverStateOrdering";
+
+// Server `state_version` of the last applied state (null = unknown). Only
+// meaningful while the store is hydrated; see serverStateOrdering.ts.
+let lastAppliedStateVersion: number | null = null;
 
 // Fields replaced verbatim from server response. Server already validated.
+// Allow-list: anything else in a response (e.g. the server-internal
+// `_offlineSettlement` bookkeeping inside action correctedState) never
+// reaches UI state.
 const SERVER_FIELDS = [
   "money",
   "totalMoneyEarned",
@@ -60,6 +75,7 @@ const SERVER_FIELDS = [
   "completedResearch",
   "activeResearch",
   "researchProgress",
+  "researchQueue",
   "workers",
   "market",
   "sectorTrends",
@@ -135,12 +151,46 @@ export const useGameStore = create<GameStore>()((set, get) => ({
  *
  * The snapshot is treated as a client-only UI cache and is never persisted
  * in `full_state`; the response contract is the sole transport.
+ *
+ * Ordering (time audit T11): a state older than the one already applied
+ * (lower `state_version`, or lower `gameTick` when versions are unknown)
+ * is ignored and `false` is returned. Pass `{ reset: true }` to install a
+ * new authoritative baseline (bootstrap, version-conflict recovery).
  */
 export function applyServerState(
   data: Record<string, unknown> | null | undefined,
   productionSnapshot?: ProductionSnapshot | null,
-): void {
-  if (!data || typeof data !== "object") return;
+  options: ApplyServerStateOptions = {},
+): boolean {
+  if (!data || typeof data !== "object") return false;
+
+  // T11 (time audit S6): drop responses older than the state already
+  // applied, so a late live-tick cannot roll back a newer action response.
+  const current = useGameStore.getState();
+  const decision = decideServerStateOrder(
+    {
+      hydrated: current.hydrated === true,
+      gameTick: current.gameTick,
+      stateVersion: current.hydrated === true ? lastAppliedStateVersion : null,
+    },
+    data,
+    options,
+  );
+  if (!decision.apply) {
+    if (process.env.NODE_ENV !== "production") {
+      console.warn(
+        `[applyServerState] ignored out-of-order server state (${decision.reason})`,
+      );
+    }
+    return false;
+  }
+  const incomingVersion = normalizeStateVersion(options.stateVersion);
+  // A new baseline (reset / stub store) restarts version tracking; an
+  // unversioned update keeps the last known version.
+  const isBaseline = options.reset === true || current.hydrated !== true;
+  if (isBaseline || incomingVersion !== null) {
+    lastAppliedStateVersion = incomingVersion;
+  }
 
   const next: Record<string, unknown> = {};
   for (const key of SERVER_FIELDS) {
@@ -171,6 +221,21 @@ export function applyServerState(
       ? (incomingSnapshot as ProductionSnapshot)
       : prev.productionSnapshot,
   }));
+  if (incomingVersion !== null) {
+    notifyServerStateVersionApplied(incomingVersion, isBaseline);
+  }
+  return true;
+}
+
+/**
+ * Reset every game-state field to the stub initial shape (hydrated=false).
+ * Called on identity change (sign-out / account switch) so the previous
+ * user's progress is never visible before the next applyServerState.
+ * Merge mode (not replace) keeps store action functions intact.
+ */
+export function resetToStubState(): void {
+  lastAppliedStateVersion = null;
+  useGameStore.setState(createStubInitialState() as Partial<GameStore>, false);
 }
 
 /**

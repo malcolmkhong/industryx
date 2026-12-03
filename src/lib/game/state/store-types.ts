@@ -51,7 +51,10 @@ export interface GameActions {
   buyResource: (resource: ResourceType, amount: number) => Promise<void>;
   toggleAutoSell: (resource: ResourceType) => void;
   // P2-13: store response adapter for the trade-execute response shape.
-  applyTradeResources: (updatedResources: Record<string, number>) => void;
+  applyTradeResources: (
+    updatedResources: Record<string, number>,
+    serverTradesCompleted?: number,
+  ) => void;
 
   // Contracts
   acceptContract: (contract: Contract) => void;
@@ -71,12 +74,14 @@ export interface GameActions {
   clearNotifications: () => void;
 
   // MegaProjects
-  startMegaProject: (type: MegaProjectType) => void;
-  contributeToMegaProject: (type: MegaProjectType) => void;
+  // Server-authoritative (start_mega_project / contribute_mega_project).
+  startMegaProject: (type: MegaProjectType) => Promise<void>;
+  contributeToMegaProject: (type: MegaProjectType) => Promise<void>;
 
   // Blueprints
   saveBlueprint: (name: string) => void;
-  loadBlueprint: (id: string) => void;
+  /** Server-authoritative (load_blueprint): server prices and places buildings. */
+  loadBlueprint: (id: string) => Promise<void>;
   deleteBlueprint: (id: string) => void;
   renameBlueprint: (id: string, name: string) => void;
   exportBlueprint: (id: string) => string;
@@ -91,7 +96,8 @@ export interface GameActions {
   // Game Tier
   getPlayerGameTier: () => number;
 
-  // Leaderboard
+  // Leaderboard — cosmetic, client-only local list (not persisted; the
+  // real leaderboard is server-side via leaderboardSubmission).
   addLeaderboardEntry: (entry: LeaderboardEntry) => void;
 
   // Daily Rewards — server-authoritative; client only triggers claim.
@@ -109,12 +115,18 @@ export interface GameActions {
 
   // Payouts
   collectPayout: () => void;
-  toggleAutoCollect: () => void;
+  /** Server-authoritative; `next` = desired value (omitted → flip). */
+  toggleAutoCollect: (next?: boolean) => Promise<void>;
 
   // Drones
-  buyDrone: () => void;
+  // Server-authoritative: price/limits/rewards are computed by the server.
+  buyDrone: () => Promise<void>;
   sendDrone: (missionId: string, droneId: string) => Promise<void>;
-  upgradeDrone: (droneId: string, type: 'speed' | 'capacity' | 'fuelEfficiency') => void;
+  upgradeDrone: (droneId: string, type: 'speed' | 'capacity' | 'fuelEfficiency') => Promise<void>;
+  /** Server `collect_drone`; resolves true when the reward was credited. */
+  collectDrone: (droneId: string) => Promise<boolean>;
+  /** Collect all drones whose mission ended by the last applied server tick. */
+  collectCompletedDrones: () => Promise<void>;
   generateDroneMissions: () => DroneMission[];
 
   // LLM News State

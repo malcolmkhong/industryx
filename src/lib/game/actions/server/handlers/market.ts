@@ -2,39 +2,54 @@ import {
   validateBuyAction,
   validateSellAction,
 } from "@/lib/game/production/engine/serverEngine.server";
+import { loadLivePlayerMarketPrices } from "@/lib/game/market/server/livePlayerMarketPrices.server";
 import type { GameState } from "@/lib/game/shared/types/types";
 import type { ActionResponse } from "../shared/actionTypes";
 
-export function handleSellAction(
-  payload: Record<string, unknown>,
-  gameState: Partial<GameState>,
-): ActionResponse {
-  const resource = payload.resource as string;
-  const amount = payload.amount as number;
+type TradePayload =
+  | { ok: true; resource: string; amount: number }
+  | { ok: false; response: ActionResponse };
 
-  if (!resource) {
-    return { valid: false, error: "Missing resource in payload" };
+function readTradePayload(payload: Record<string, unknown>): TradePayload {
+  const resource = payload.resource;
+  const amount = payload.amount;
+  if (typeof resource !== "string" || !resource) {
+    return { ok: false, response: { valid: false, error: "Missing resource in payload" } };
   }
-  if (!amount || amount <= 0) {
-    return { valid: false, error: "Invalid amount in payload" };
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) {
+    return { ok: false, response: { valid: false, error: "Invalid amount in payload" } };
   }
-
-  return validateSellAction(resource, amount, gameState);
+  return { ok: true, resource, amount };
 }
 
-export function handleBuyAction(
+/**
+ * Sell/buy are priced from the LIVE market quote (same source and global
+ * event multipliers as /api/market/state and /api/market/trades/execute),
+ * never from the player's saved `full_state.market`. Market unavailable →
+ * reject (fail closed).
+ */
+export async function handleSellAction(
   payload: Record<string, unknown>,
   gameState: Partial<GameState>,
-): ActionResponse {
-  const resource = payload.resource as string;
-  const amount = payload.amount as number;
+): Promise<ActionResponse> {
+  const parsed = readTradePayload(payload);
+  if (!parsed.ok) return parsed.response;
 
-  if (!resource) {
-    return { valid: false, error: "Missing resource in payload" };
-  }
-  if (!amount || amount <= 0) {
-    return { valid: false, error: "Invalid amount in payload" };
-  }
+  const live = await loadLivePlayerMarketPrices();
+  if (!live.ok) return { valid: false, error: live.error };
 
-  return validateBuyAction(resource, amount, gameState);
+  return validateSellAction(parsed.resource, parsed.amount, gameState, live.prices);
+}
+
+export async function handleBuyAction(
+  payload: Record<string, unknown>,
+  gameState: Partial<GameState>,
+): Promise<ActionResponse> {
+  const parsed = readTradePayload(payload);
+  if (!parsed.ok) return parsed.response;
+
+  const live = await loadLivePlayerMarketPrices();
+  if (!live.ok) return { valid: false, error: live.error };
+
+  return validateBuyAction(parsed.resource, parsed.amount, gameState, live.prices);
 }

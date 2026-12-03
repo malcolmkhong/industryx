@@ -14,24 +14,39 @@ export function createMegaProjectUiEffects(get: GetFn) {
     started(project: MegaProject): void {
       get().addNotification(
         "info",
-        `Mega Project started: ${project.name}! Maintain required resources to keep construction progressing.`,
+        `Mega Project started: ${project.name}! Complete each stage once construction time has elapsed and the required resources are available.`,
       );
     },
 
-    resourcesMissing(stageName: string): void {
+    resourcesMissing(stageName: string, serverError?: string): void {
       get().addNotification(
         "error",
-        `Not enough resources for ${stageName}! Resources must be held for construction to progress.`,
+        serverError
+          ? `${stageName}: ${serverError}`
+          : `Not enough resources for ${stageName}!`,
       );
     },
 
-    resourcesConfirmed(project: MegaProject): void {
+    inProgress(project: MegaProject): void {
       const stage = project.stages[project.currentStage];
       if (!stage) return;
-
       get().addNotification(
         "info",
-        `${project.name}: ${stage.name} - Resources confirmed. Construction will progress as long as resources remain available.`,
+        `${project.name}: ${stage.name} under construction (${Math.floor(project.progress * 100)}%).`,
+      );
+    },
+
+    stageCompleted(project: MegaProject, completedStageName: string): void {
+      get().addNotification(
+        "info",
+        `⚡ ${project.name}: ${completedStageName} complete! Stage ${project.currentStage + 1}/${project.stages.length} started.`,
+      );
+    },
+
+    completed(project: MegaProject): void {
+      get().addNotification(
+        "success",
+        `🏆 MEGA PROJECT COMPLETE: ${project.name}! ${project.bonus.description}`,
       );
     },
   };

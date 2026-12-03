@@ -49,7 +49,7 @@ export function createWorkerActions(set: SetFn, get: GetFn) {
         workers: serverWorkers,
       });
       get().addNotification("success", `Hired ${def.name}`);
-      get().updateQuestProgress("worker", 1);
+      // Quest progress is applied by the server for this action and arrives in the response (applyServerState).
     },
 
     assignWorker: async (workerId: string, buildingId: string | null) => {

@@ -1,40 +1,48 @@
 // Server-authoritative drone mutations (start mission + collect).
 //
 // Assumes validator verified: drone exists + correct status, mission end tick
-// reached (for collect), reward fields are shape-valid. Mutator THROWS on
-// invariant violation (fail-closed per SEC-002).
+// reached (for collect), mission/reward resolved from the server-derived
+// mission catalog. Mutator THROWS on invariant violation (fail-closed per
+// SEC-002).
 
-import type { ServerGameData } from "../../../shared/types/types";
+import type { DroneMission, ServerGameData } from "../../../shared/types/types";
+import { sealDroneReward } from "../validators/droneRewardSeal.server";
 
 export interface StartDroneMissionMutationInput {
   droneId: string;
   missionId: string;
   fuelCost: number;
   deliveryTicks: number;
-  drone: NonNullable<ReturnType<DroneByIdLookup>>;
+  drone: FleetDrone;
+  /** Server-resolved reward, snapshotted onto the drone for collect. */
+  reward: DroneMission["reward"];
 }
 
-type DroneByIdLookup = (state: Partial<ServerGameData>, droneId: string) =>
-  | NonNullable<ServerGameData["drones"]>["fleet"][number]
-  | undefined;
-
-const _droneById: DroneByIdLookup = (state, droneId) =>
-  (state.drones?.fleet ?? []).find((d) => d.id === droneId);
+type FleetDrone = NonNullable<ServerGameData["drones"]>["fleet"][number];
 
 export function applyStartDroneMissionMutation(
   input: StartDroneMissionMutationInput,
   state: Partial<ServerGameData>,
 ): Partial<ServerGameData> {
-  const { drone, missionId, fuelCost, deliveryTicks } = input;
+  const { drone, missionId, fuelCost, deliveryTicks, reward } = input;
   const fleet = state.drones?.fleet ?? [];
   const money = state.money ?? 0;
   const currentTick = state.gameTick ?? 0;
 
+  const missionEndTick = currentTick + deliveryTicks;
+  const missionReward = sanitizeDroneReward(reward);
   const updatedDrone = {
     ...drone,
     status: "delivering" as const,
-    missionEndTick: currentTick + deliveryTicks,
+    missionEndTick,
     missionId,
+    missionReward,
+    missionRewardSeal: sealDroneReward({
+      droneId: drone.id,
+      missionId,
+      missionEndTick,
+      reward: missionReward,
+    }),
   };
   const updatedFleet = fleet.map((d) => (d.id === drone.id ? updatedDrone : d));
 
@@ -48,9 +56,44 @@ export function applyStartDroneMissionMutation(
   };
 }
 
+export type DroneMissionReward = DroneMission["reward"];
+
+/**
+ * Normalize a reward to finite, non-negative values (fail closed: any
+ * malformed component becomes zero / is dropped). Used both when the
+ * reward is snapshotted at mission start and again at collect, because a
+ * persisted snapshot is JSONB read back from the database.
+ */
+export function sanitizeDroneReward(reward: unknown): DroneMissionReward {
+  const r = (reward && typeof reward === "object" ? reward : {}) as Record<string, unknown>;
+  const money = Number(r.money);
+  const rp = Number(r.researchPoints);
+  const resources = Array.isArray(r.resources)
+    ? (r.resources as unknown[]).filter(
+        (x): x is { resource: string; amount: number } =>
+          !!x &&
+          typeof x === "object" &&
+          typeof (x as { resource?: unknown }).resource === "string" &&
+          typeof (x as { amount?: unknown }).amount === "number" &&
+          Number.isFinite((x as { amount: number }).amount) &&
+          (x as { amount: number }).amount > 0,
+      ).map((x) => ({ resource: x.resource, amount: x.amount }))
+    : [];
+  const out: DroneMissionReward = {
+    money: Number.isFinite(money) && money > 0 ? money : 0,
+  };
+  if (Number.isFinite(rp) && rp > 0) out.researchPoints = Math.floor(rp);
+  if (resources.length > 0) {
+    out.resources = resources as NonNullable<DroneMissionReward["resources"]>;
+  }
+  return out;
+}
+
 export interface CollectDroneMutationInput {
   droneId: string;
-  drone: NonNullable<ReturnType<DroneByIdLookup>>;
+  drone: FleetDrone;
+  /** Server-resolved mission reward (T4: never from the client payload). */
+  reward: DroneMissionReward;
 }
 
 export function applyCollectDroneMutation(
@@ -59,34 +102,11 @@ export function applyCollectDroneMutation(
 ): Partial<ServerGameData> {
   const { drone } = input;
 
-  // Shape-check reward fields from payload (mirror validator logic).
-  const rewardMoney = Number(
-    (state as unknown as { _missionRewardMoney?: number })._missionRewardMoney,
-  );
-  const rewardRp = Number(
-    (state as unknown as { _missionRewardResearchPoints?: number })
-      ._missionRewardResearchPoints,
-  );
-  const rewardResources = (
-    state as unknown as {
-      _missionRewardResources?: Array<{ resource: string; amount: number }>;
-    }
-  )._missionRewardResources;
-
-  const validMoney =
-    Number.isFinite(rewardMoney) && rewardMoney > 0 ? rewardMoney : 0;
-  const validRp =
-    Number.isFinite(rewardRp) && rewardRp > 0 ? Math.floor(rewardRp) : 0;
-  const validResources =
-    Array.isArray(rewardResources) && rewardResources.length > 0
-      ? rewardResources.filter(
-          (r) =>
-            r &&
-            typeof r.resource === "string" &&
-            Number.isFinite(r.amount) &&
-            r.amount > 0,
-        )
-      : [];
+  // Defense-in-depth shape check on the server-resolved reward.
+  const reward = sanitizeDroneReward(input.reward);
+  const validMoney = reward.money;
+  const validRp = reward.researchPoints ?? 0;
+  const validResources = reward.resources ?? [];
 
   const currentResources = (state.resources ?? {}) as Record<string, number>;
   const currentCapacity = (state.resourceCapacity ?? {}) as Record<
@@ -106,6 +126,8 @@ export function applyCollectDroneMutation(
     status: "idle" as const,
     missionEndTick: 0,
     missionId: null,
+    missionReward: null,
+    missionRewardSeal: null,
   };
   const updatedFleet = (state.drones?.fleet ?? []).map((d) =>
     d.id === drone.id ? updatedDrone : d,

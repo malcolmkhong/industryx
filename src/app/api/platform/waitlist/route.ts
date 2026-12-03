@@ -33,7 +33,13 @@ export async function POST(request: NextRequest) {
   });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
+    // The RPC raises one user-facing validation message; anything else is
+    // a server/DB failure whose text must not reach the public client.
+    if (error.message === 'Invalid email format') {
+      return NextResponse.json({ error: 'Invalid email format' }, { status: 400 });
+    }
+    console.error('[/api/platform/waitlist] submit_waitlist failed:', error.message);
+    return NextResponse.json({ error: 'Service unavailable' }, { status: 503 });
   }
 
   return NextResponse.json({ success: true, ...(data?.[0] ?? {}) });

@@ -157,11 +157,32 @@ function parseEffect(value: unknown): GlobalMarketEventEffect | null {
   };
 }
 
-export function resolveActiveGlobalMarketEvent(
+/**
+ * Effect target that applies to EVERY market resource ("All prices ..."
+ * templates such as economicBoom / marketCrash). Any other target is a
+ * single resource id. A resource's quote multiplier is `all × <resource>`.
+ * Mirrors GLOBAL_MARKET_ALL_TARGET in
+ * cloudflare/markettick/shared/globalMarketEventScheduler.js.
+ */
+export const GLOBAL_MARKET_ALL_TARGET = "all";
+
+type LiveGlobalMarketEvent = Omit<
+  ActiveGlobalMarketEvent,
+  "endsAtTick" | "clockDegraded"
+>;
+
+type LiveEventResolution =
+  | { status: "absent" | "expired" | "invalid" }
+  | { status: "live"; event: LiveGlobalMarketEvent; expiresAtMs: number };
+
+/**
+ * Clock-free core: validates the persisted `active_global_event` and checks
+ * its window against the server time `nowMs` (DB clock). No world clock.
+ */
+function resolveLiveGlobalMarketEvent(
   value: unknown,
   nowMs: number,
-  clock: WorldClock,
-): GlobalMarketEventResolution {
+): LiveEventResolution {
   if (value === null || value === undefined) return { status: "absent" };
   if (
     !Number.isFinite(nowMs) ||
@@ -200,6 +221,72 @@ export function resolveActiveGlobalMarketEvent(
   if (effects.some((effect) => effect === null)) return { status: "invalid" };
   if (expiresAtMs <= nowMs) return { status: "expired" };
 
+  return {
+    status: "live",
+    expiresAtMs,
+    event: {
+      templateId: value.templateId,
+      name: value.name,
+      description: value.description,
+      icon: value.icon,
+      effects: effects as GlobalMarketEventEffect[],
+      startedAt: value.startedAt,
+      expiresAt: value.expiresAt,
+    },
+  };
+}
+
+/**
+ * Player-facing summary of the active global market event, shipped by
+ * GET /api/market/state. `remainingMs` is measured against the DB clock at
+ * read time so the client can count down on its monotonic clock without
+ * reading the device wall clock.
+ */
+export interface PlayerActiveGlobalMarketEvent extends LiveGlobalMarketEvent {
+  remainingMs: number;
+}
+
+export type PlayerGlobalMarketEventResolution =
+  | {
+      ok: true;
+      event: PlayerActiveGlobalMarketEvent | null;
+      multipliers: Record<string, number>;
+    }
+  | { ok: false; reason: "invalid_global_event" };
+
+/**
+ * Resolves the persisted event at server time `nowMs` into the
+ * player-facing summary plus its quote multipliers (one validation pass, so
+ * the notice and the applied prices can never disagree). Absent / expired →
+ * `event: null`; malformed → fail closed.
+ */
+export function resolvePlayerGlobalMarketEvent(
+  value: unknown,
+  nowMs: number,
+): PlayerGlobalMarketEventResolution {
+  const live = resolveLiveGlobalMarketEvent(value, nowMs);
+  if (live.status === "invalid") {
+    return { ok: false, reason: "invalid_global_event" };
+  }
+  if (live.status !== "live") {
+    return { ok: true, event: null, multipliers: {} };
+  }
+  return {
+    ok: true,
+    event: { ...live.event, remainingMs: Math.max(0, live.expiresAtMs - nowMs) },
+    multipliers: globalMarketPriceMultipliers(live.event),
+  };
+}
+
+export function resolveActiveGlobalMarketEvent(
+  value: unknown,
+  nowMs: number,
+  clock: WorldClock,
+): GlobalMarketEventResolution {
+  const live = resolveLiveGlobalMarketEvent(value, nowMs);
+  if (live.status !== "live") return { status: live.status };
+  const { expiresAtMs } = live;
+
   // Derive endsAtTick from the canonical world clock so the
   // client can show per-second countdowns without depending on
   // the player's local clock. 0 is the safe fallback (treated
@@ -225,13 +312,7 @@ export function resolveActiveGlobalMarketEvent(
   return {
     status: "active",
     event: {
-      templateId: value.templateId,
-      name: value.name,
-      description: value.description,
-      icon: value.icon,
-      effects: effects as GlobalMarketEventEffect[],
-      startedAt: value.startedAt,
-      expiresAt: value.expiresAt,
+      ...live.event,
       endsAtTick,
       ...(clockDegraded ? { clockDegraded: true as const } : {}),
     },
@@ -239,7 +320,7 @@ export function resolveActiveGlobalMarketEvent(
 }
 
 export function globalMarketPriceMultipliers(
-  activeEvent: ActiveGlobalMarketEvent | null,
+  activeEvent: Pick<ActiveGlobalMarketEvent, "effects"> | null,
 ): Record<string, number> {
   if (!activeEvent) return {};
 
@@ -251,19 +332,86 @@ export function globalMarketPriceMultipliers(
   return multipliers;
 }
 
+/**
+ * Quote multiplier of one resource: the GLOBAL_MARKET_ALL_TARGET multiplier
+ * times the resource-specific one (1 when neither applies).
+ */
+export function globalMarketMultiplierFor(
+  multipliers: Record<string, number>,
+  resource: string,
+): number {
+  const all = multipliers[GLOBAL_MARKET_ALL_TARGET] ?? 1;
+  if (resource === GLOBAL_MARKET_ALL_TARGET) return all;
+  return all * (multipliers[resource] ?? 1);
+}
+
+export type GlobalMarketQuoteResolution =
+  | {
+      ok: true;
+      /** templateId of the event applied, or null when none is active. */
+      templateId: string | null;
+      multipliers: Record<string, number>;
+    }
+  /** Persisted event is malformed: price quotes must fail closed. */
+  | { ok: false; reason: "invalid_global_event" };
+
+/**
+ * Server-authoritative quote multipliers of the persisted global market
+ * event at server time `nowMs` (DB clock). Absent / expired events yield
+ * no multipliers; a malformed event fails closed (SEC-002).
+ */
+export function resolveGlobalMarketQuoteMultipliers(
+  value: unknown,
+  nowMs: number,
+): GlobalMarketQuoteResolution {
+  const live = resolveLiveGlobalMarketEvent(value, nowMs);
+  if (live.status === "invalid") {
+    return { ok: false, reason: "invalid_global_event" };
+  }
+  if (live.status !== "live") {
+    return { ok: true, templateId: null, multipliers: {} };
+  }
+  return {
+    ok: true,
+    templateId: live.event.templateId,
+    multipliers: globalMarketPriceMultipliers(live.event),
+  };
+}
+
+/**
+ * Applies quote multipliers to a raw market price series (as stored in
+ * `server_market_state.prices`). Entries that are not price quotes, or
+ * whose adjusted price would not be finite and positive, are returned
+ * unchanged. The raw series in the DB is never rewritten — events affect
+ * the quote at read/trade time only (no duration-long compounding).
+ */
+export function applyGlobalMarketQuoteMultipliers<T>(
+  prices: T[],
+  multipliers: Record<string, number>,
+): T[] {
+  if (Object.keys(multipliers).length === 0) return prices;
+  return prices.map((price) => {
+    if (!isRecord(price) || typeof price.resource !== "string") return price;
+    const raw = price.currentPrice;
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+      return price;
+    }
+    const multiplier = globalMarketMultiplierFor(multipliers, price.resource);
+    if (multiplier === 1) return price;
+    const currentPrice = raw * multiplier;
+    return Number.isFinite(currentPrice) && currentPrice > 0
+      ? ({ ...price, currentPrice } as T)
+      : price;
+  });
+}
+
 export function applyActiveGlobalMarketEventToPrices<
   T extends MarketPriceQuote,
 >(prices: T[], value: unknown, nowMs: number, clock: WorldClock): T[] {
   const resolved = resolveActiveGlobalMarketEvent(value, nowMs, clock);
   if (resolved.status !== "active") return prices;
-
-  const multipliers = globalMarketPriceMultipliers(resolved.event);
-  return prices.map((price) => {
-    const multiplier = multipliers[price.resource];
-    if (multiplier === undefined) return price;
-    const currentPrice = price.currentPrice * multiplier;
-    return Number.isFinite(currentPrice) && currentPrice > 0
-      ? { ...price, currentPrice }
-      : price;
-  });
+  return applyGlobalMarketQuoteMultipliers(
+    prices,
+    globalMarketPriceMultipliers(resolved.event),
+  );
 }

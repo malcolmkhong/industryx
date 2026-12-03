@@ -81,11 +81,31 @@ export interface CreateSignedOutGuestRow {
  *     guest progress moved to guest_state_archive.
  *   - archive_receipt_id: id of the row in guest_state_archive.
  *   - policy_applied: which policy the RPC executed under. */
+/*
+ * Live RPC statuses (verified against the deployed definition 2026-12-03):
+ *   - 'OK_CREATED' / 'OK_EXISTING': no active guest binding on the device;
+ *     the auth association was created / already existed.
+ *   - 'OK_ARCHIVED_GUEST': the guest's server_game_state row was MOVED to
+ *     the (fresh, never_initialized) auth account. Despite the name nothing
+ *     is archived and archive_receipt_id is NULL.
+ *   - 'ACCOUNT_PROGRESS_CONFLICT': both accounts own progress; never merged.
+ *   - 'DEVICE_BOUND_TO_OTHER_USER': the device's guest binding points at a
+ *     non-guest profile.
+ *   - 'STATE_RECOVERY_REQUIRED' / 'RETRYABLE_FAILURE': error rows (error_code set).
+ * 'OK' / 'OK_NO_GUEST' / 'CONFLICT' / 'ERROR' are legacy values kept for
+ * older fixtures.
+ */
 export type UpgradeStatus =
   | "OK"
   | "OK_NO_GUEST"
+  | "OK_CREATED"
+  | "OK_EXISTING"
   | "OK_ARCHIVED_GUEST"
   | "CONFLICT"
+  | "ACCOUNT_PROGRESS_CONFLICT"
+  | "DEVICE_BOUND_TO_OTHER_USER"
+  | "STATE_RECOVERY_REQUIRED"
+  | "RETRYABLE_FAILURE"
   | "ERROR";
 export type UpgradePolicy = "auth_wins_archive_guest" | "explicit_conflict";
 export const UPGRADE_POLICIES: readonly UpgradePolicy[] = [
@@ -339,6 +359,122 @@ export async function callUpgradeGuestToAuth(
     p_device_id: args.deviceId,
     p_policy: policy,
   });
+}
+
+// ─── 4b. resolve_account_progress_conflict_keep_auth (migration 105) ───
+
+/**
+ * Row returned by resolve_account_progress_conflict_keep_auth.
+ *   - 'OK_KEPT_AUTH': guest binding superseded, auth association ensured.
+ *   - 'OK_NO_GUEST': no active guest binding on the device (already resolved).
+ *   - 'NOT_IN_CONFLICT': the device is not in the conflict shape (e.g. the
+ *     auth account is fresh) — nothing changed; the normal upgrade applies.
+ *   - 'STATE_RECOVERY_REQUIRED' / 'INVALID_BOOTSTRAP_REQUEST' /
+ *     'RETRYABLE_FAILURE': error rows, nothing changed.
+ */
+export interface ResolveConflictKeepAuthRow {
+  status:
+    | "OK_KEPT_AUTH"
+    | "OK_NO_GUEST"
+    | "NOT_IN_CONFLICT"
+    | "STATE_RECOVERY_REQUIRED"
+    | "INVALID_BOOTSTRAP_REQUEST"
+    | "RETRYABLE_FAILURE";
+  archived_guest_id: string | null;
+  binding_id: string | null;
+  error_code: BootstrapErrorCode | "NOT_IN_CONFLICT" | null;
+}
+
+export interface ResolveConflictKeepAuthArgs {
+  authUserId: string;
+  deviceId: string;
+}
+
+// eslint-disable-next-line require-await
+export async function callResolveConflictKeepAuth(
+  args: ResolveConflictKeepAuthArgs,
+): Promise<RpcOutcome<ResolveConflictKeepAuthRow>> {
+  if (!isUuid(args.authUserId)) {
+    return {
+      ok: false,
+      errorCode: "INVALID_BOOTSTRAP_REQUEST",
+      message: "authUserId must be a valid UUID",
+    };
+  }
+  if (!args.deviceId || args.deviceId.length === 0) {
+    return {
+      ok: false,
+      errorCode: "INVALID_BOOTSTRAP_REQUEST",
+      message: "deviceId is required",
+    };
+  }
+  return callRpc<ResolveConflictKeepAuthRow>(
+    "resolve_account_progress_conflict_keep_auth",
+    {
+      p_auth_user_id: args.authUserId,
+      p_device_id: args.deviceId,
+    },
+  );
+}
+
+/**
+ * Row returned by resolve_account_progress_conflict_keep_guest (migration 105).
+ *   - 'OK_KEPT_GUEST': the account now holds the device's guest progress;
+ *     its previous row is snapshotted in guest_state_archive
+ *     (archive_receipt_id).
+ *   - 'ACCOUNT_LOCKED': a moderation lock blocks the move (error_code
+ *     STATE_RECOVERY_REQUIRED); nothing changed.
+ *   - other statuses as for keep_auth.
+ */
+export interface ResolveConflictKeepGuestRow {
+  status:
+    | "OK_KEPT_GUEST"
+    | "OK_NO_GUEST"
+    | "NOT_IN_CONFLICT"
+    | "ACCOUNT_PROGRESS_CONFLICT"
+    | "ACCOUNT_LOCKED"
+    | "STATE_RECOVERY_REQUIRED"
+    | "INVALID_BOOTSTRAP_REQUEST"
+    | "RETRYABLE_FAILURE";
+  archived_guest_id: string | null;
+  binding_id: string | null;
+  archive_receipt_id: string | null;
+  error_code: BootstrapErrorCode | "NOT_IN_CONFLICT" | null;
+}
+
+// eslint-disable-next-line require-await
+export async function callResolveConflictKeepGuest(
+  args: ResolveConflictKeepAuthArgs & {
+    /**
+     * Automatic path: only move when the account's row holds no real
+     * progress (judged by the RPC under row locks); otherwise the RPC
+     * returns status 'ACCOUNT_PROGRESS_CONFLICT' and changes nothing.
+     */
+    onlyIfAuthEmpty?: boolean;
+  },
+): Promise<RpcOutcome<ResolveConflictKeepGuestRow>> {
+  if (!isUuid(args.authUserId)) {
+    return {
+      ok: false,
+      errorCode: "INVALID_BOOTSTRAP_REQUEST",
+      message: "authUserId must be a valid UUID",
+    };
+  }
+  if (!args.deviceId || args.deviceId.length === 0) {
+    return {
+      ok: false,
+      errorCode: "INVALID_BOOTSTRAP_REQUEST",
+      message: "deviceId is required",
+    };
+  }
+  return callRpc<ResolveConflictKeepGuestRow>(
+    "resolve_account_progress_conflict_keep_guest",
+    {
+      p_auth_user_id: args.authUserId,
+      p_device_id: args.deviceId,
+      p_only_if_auth_empty: args.onlyIfAuthEmpty === true,
+    },
+  );
 }
 
 // ─── 5. ensure_profile_and_state ───────────────────────────────────────

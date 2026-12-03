@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getDbClient } from '@/lib/db/access';
 import { verifyAuth } from '@/lib/auth/verifyAuth';
+import { getServerNowISOOrNull } from '@/lib/auth/serverTime';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/auth/rateLimiter';
 import { isAccountLocked, logActionAsync } from '@/lib/auth/gameStateValidator';
-import { isAdminUserId } from '@/lib/auth/admin';
+import { isAdminUserDb } from '@/lib/auth/admin';
 import { getUserGuestStatus } from '@/lib/auth/guestCheck';
 import type { ResourceType } from "@/lib/game/shared/types/types";
 import { TRADABLE_RESOURCES_SET as FALLBACK_TRADABLE_SET } from '@/lib/game/market/trade/tradeConstants';
@@ -15,6 +16,11 @@ import { recordTrade } from '@/lib/db/game/trades';
 import { getBalance } from '@/lib/game/config/balance/balanceConfig';
 import { ensureConfigLoaded } from '@/lib/game/config/server/configLoader.server';
 import { asFullState, stripUIFields } from '@/lib/db/game/serverGameStatePayload';
+import {
+  globalMarketMultiplierFor,
+  resolveGlobalMarketQuoteMultipliers,
+} from '@/lib/game/market/server/globalMarketEventQuote';
+import { nextTradesCompleted } from '@/lib/game/market/trade/tradeStats';
 
 interface TradeRequest {
   giveResource?: ResourceType;
@@ -85,7 +91,7 @@ export async function POST(request: Request) {
   }
 
   const lockStatus = await isAccountLocked(auth.userId);
-  if (lockStatus.locked && !isAdminUserId(auth.userId)) {
+  if (lockStatus.locked && !(await isAdminUserDb(auth.userId))) {
     return NextResponse.json(
       { error: 'Account is locked', code: 'ACCOUNT_LOCKED', reason: lockStatus.reason },
       { status: 403 },
@@ -131,13 +137,32 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'No authoritative server state found' }, { status: 404 });
   }
 
+  // SERVER_TIME_AUDIT A8: the cooldown check and the persisted last_trade_at
+  // both use the authoritative DB clock (now_iso), never Node Date.now(), so
+  // host-clock drift cannot shorten/extend the cooldown. Fail closed.
+  const nowIso = await getServerNowISOOrNull(supabase);
+  const now = nowIso ? Date.parse(nowIso) : Number.NaN;
+  if (!nowIso || !Number.isFinite(now)) {
+    console.error('[TradeAPI] DB clock unavailable; refusing trade');
+    return NextResponse.json(
+      { error: 'Server time unavailable', code: 'SERVER_TIME_UNAVAILABLE' },
+      { status: 503 },
+    );
+  }
+
   const tradeCooldownSeconds = getBalance().trade.cooldownSeconds;
   const lastTradeAt = serverState.last_trade_at
-    ? new Date(serverState.last_trade_at).getTime()
+    ? Date.parse(serverState.last_trade_at)
     : null;
+  if (lastTradeAt !== null && !Number.isFinite(lastTradeAt)) {
+    console.error('[TradeAPI] Invalid last_trade_at in server state:', serverState.last_trade_at);
+    return NextResponse.json(
+      { error: 'Invalid server state', code: 'INVALID_LAST_TRADE_AT' },
+      { status: 503 },
+    );
+  }
   if (lastTradeAt !== null) {
     const cooldownEndsAt = lastTradeAt + tradeCooldownSeconds * 1000;
-    const now = Date.now();
     if (now < cooldownEndsAt) {
       const retryAfter = Math.max(1, Math.ceil((cooldownEndsAt - now) / 1000));
       return NextResponse.json(
@@ -177,7 +202,7 @@ export async function POST(request: Request) {
   // Fall back to base_price only when market hasn't initialized yet (first tick).
   const { data: marketState } = await supabase
     .from('server_market_state')
-    .select('prices')
+    .select('prices, active_global_event')
     .eq('id', 1)
     .single();
 
@@ -187,6 +212,21 @@ export async function POST(request: Request) {
     basePrice: number;
   }>;
   const livePriceMap = new Map(livePrices.map((p) => [p.resource, p.currentPrice]));
+
+  // Active global market event: applied to the quote at trade time with the
+  // DB clock (`now`), same multipliers as /api/market/state. The stored raw
+  // series is never rewritten. A malformed stored event fails closed.
+  const globalEventQuote = resolveGlobalMarketQuoteMultipliers(
+    (marketState as { active_global_event?: unknown } | null)?.active_global_event,
+    now,
+  );
+  if (!globalEventQuote.ok) {
+    console.error('[TradeAPI] Invalid active global market event; refusing trade');
+    return NextResponse.json(
+      { error: 'Market pricing unavailable', code: 'GLOBAL_EVENT_INVALID' },
+      { status: 503 },
+    );
+  }
 
   const giveRow = marketRows.find((r: { resource_id: string }) => r.resource_id === giveResource);
   const receiveRow = marketRows.find((r: { resource_id: string }) => r.resource_id === receiveResource);
@@ -199,8 +239,10 @@ export async function POST(request: Request) {
   const receiveElasticity = Number((receiveRow as { elasticity?: number } | undefined)?.elasticity ?? 0.4);
 
   // Prefer live current price; fall back to base price when no market data yet
-  const givePrice = livePriceMap.get(giveResource) ?? giveBasePrice;
-  const receivePrice = livePriceMap.get(receiveResource) ?? receiveBasePrice;
+  const giveEventMultiplier = globalMarketMultiplierFor(globalEventQuote.multipliers, giveResource);
+  const receiveEventMultiplier = globalMarketMultiplierFor(globalEventQuote.multipliers, receiveResource);
+  const givePrice = (livePriceMap.get(giveResource) ?? giveBasePrice) * giveEventMultiplier;
+  const receivePrice = (livePriceMap.get(receiveResource) ?? receiveBasePrice) * receiveEventMultiplier;
 
   if (!Number.isFinite(givePrice) || !Number.isFinite(receivePrice) || givePrice <= 0 || receivePrice <= 0) {
     return NextResponse.json({ error: 'Invalid market prices for trade resources' }, { status: 503 });
@@ -254,9 +296,29 @@ export async function POST(request: Request) {
     );
   }
   const nextStateVersion = currentVersion + 1;
+
+  // Server-owned stat: tradesCompleted is incremented here, in the same
+  // optimistic (state_version-guarded) write as the trade itself, so the
+  // counter can never drift from executed trades. Missing stats (old saves)
+  // start at 0; a present-but-corrupt counter fails closed.
+  const tradesCompletedResult = nextTradesCompleted(fullState.stats);
+  if (!tradesCompletedResult.ok) {
+    console.error('[TradeAPI] Invalid stats.tradesCompleted in server state:', tradesCompletedResult.value);
+    return NextResponse.json(
+      { error: 'Invalid server state', code: 'INVALID_TRADE_STATS' },
+      { status: 503 },
+    );
+  }
+  const tradesCompleted = tradesCompletedResult.next;
+  const currentStats =
+    fullState.stats && typeof fullState.stats === 'object' && !Array.isArray(fullState.stats)
+      ? (fullState.stats as Record<string, unknown>)
+      : {};
+
   const updatedFullState = {
     ...fullState,
     resources: newResources,
+    stats: { ...currentStats, tradesCompleted },
   };
 
   const updatedState = await saveServerGameStateOptimistic(
@@ -270,7 +332,7 @@ export async function POST(request: Request) {
         stripUIFields(updatedFullState as unknown as Record<string, unknown>),
       ),
       state_version: nextStateVersion,
-      last_trade_at: new Date().toISOString(),
+      last_trade_at: nowIso,
     }
   );
 
@@ -389,6 +451,13 @@ export async function POST(request: Request) {
         source: 'server_authoritative_trade',
         livePriceUsed: true,
         slippage: { give: giveSlippage, receive: receiveSlippage },
+        globalMarketEvent: globalEventQuote.templateId
+          ? {
+              templateId: globalEventQuote.templateId,
+              giveMultiplier: giveEventMultiplier,
+              receiveMultiplier: receiveEventMultiplier,
+            }
+          : null,
       },
     // Validated above (tradeGameTick is guaranteed a finite non-negative
     // integer). Per RULES.md [SEC-011] / logActionAsync strict validation,
@@ -409,6 +478,7 @@ export async function POST(request: Request) {
     receiveAmount: finalReceiveAmount,
     resources: updatedState.resources,
     stateVersion: Number(updatedState.state_version) || nextStateVersion,
+    tradesCompleted,
     serverValidated: true,
     // Live-price transparency for the client UI
     pricing: {

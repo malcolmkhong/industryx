@@ -6,8 +6,16 @@
 //   2. Builds multiplier cache for the current state
 //   3. Computes power grid and updates state.powerGrid + consumes fuel
 //   4. Computes per-building production and applies inputs/outputs
-//   5. Adds endgame passive income
-//   6. Advances weather
+//      (+ stats.totalResourcesProduced for extractors/factories)
+//   5. Adds passive RP income — passiveResearchIncome.ts
+//   6. Accrues payouts (pendingPayout / auto-collect) — payoutAccrual.ts
+//   7. Adds endgame passive income
+//   8. Advances weather
+//   9. Every 10th tick: quest progress (reach/earn/produce) —
+//      progression/quests/questProgressRules.ts
+// Research progress/completion + queue promotion runs right after step 2
+// (researchProgress.ts). Steps 5, 6, 9 and research are server-owned
+// ports of the removed client tick (SERVER_TIME_AUDIT T13).
 //
 // After all ticks, returns the final state plus a final production snapshot.
 
@@ -26,8 +34,16 @@ import {
 import { buildMultipliersServer, buildWorkerDefsMap, getBuildingDef } from "../math/multipliers.server";
 import { buildProductionSnapshotServer } from "./productionSnapshot";
 import { advanceWeatherTick } from "./weatherTick";
+import { advancePayoutTick } from "./payoutAccrual";
+import { advanceResearchTick } from "./researchProgress";
+import { addPassiveResearchIncome } from "./passiveResearchIncome";
 import { hasUnlimitedStorage } from "../../../shared/utils/hasUnlimitedStorage";
 import { recordSilentFailure } from "../../observability";
+import { getBalance } from "../../../config/balance/balanceConfig";
+import {
+  applyQuestProgress,
+  applyTickQuestProgress,
+} from "../../../progression/quests/questProgressRules";
 
 /**
  * V-003 (PR-BP-3 §2.1): per-resource storage overflow report. Aggregated
@@ -73,11 +89,44 @@ function resolveCapacityForResource(
   return cap;
 }
 
+/**
+ * Add one building's outputs to `stats.totalResourcesProduced` (money is
+ * not a resource). Non-finite amounts are ignored so a corrupt row can
+ * never inflate the stat that drives produce quests.
+ */
+function recordProduced(
+  state: ServerGameData,
+  outputs: ReadonlyArray<{ resource: string; amount: number }>,
+): void {
+  if (!state.stats || typeof state.stats !== "object") return;
+  let produced = state.stats.totalResourcesProduced as Record<string, number> | undefined;
+  for (const output of outputs) {
+    if (output.resource === "money") continue;
+    if (!Number.isFinite(output.amount) || output.amount <= 0) continue;
+    if (!produced || typeof produced !== "object") {
+      produced = {};
+      state.stats.totalResourcesProduced = produced as Record<ResourceType, number>;
+    }
+    const prev = produced[output.resource];
+    produced[output.resource] =
+      (typeof prev === "number" && Number.isFinite(prev) ? prev : 0) + output.amount;
+  }
+}
+
 export function runServerTicks(
   initialState: ServerGameData,
   ticks: number,
   config: GameConfig,
 ): TickResult {
+  // SERVER_TIME_AUDIT A10: the engine is exported and reused (cron,
+  // admin, settlement). Reject anything that is not a non-negative safe
+  // integer — 2.5 would run 3 ticks, NaN/negative would silently no-op
+  // and Infinity would loop forever.
+  if (!Number.isSafeInteger(ticks) || ticks < 0) {
+    throw new RangeError(
+      `[runServerTicks] tick count must be a non-negative safe integer, got ${String(ticks)}`,
+    );
+  }
   const state = structuredClone(initialState);
   const buildings = config.buildings;
   const workerDefs = buildWorkerDefsMap(config.workers);
@@ -90,6 +139,31 @@ export function runServerTicks(
     state.gameTick += 1;
 
     const cache = buildMultipliersServer(state, config);
+
+    // T13: research progress/completion is server-owned. Same position
+    // as the removed client tick (before production, cache built from
+    // the pre-tick state).
+    const research = advanceResearchTick(state, cache, config.research ?? []);
+    if (research) {
+      state.activeResearch = research.activeResearch;
+      state.researchProgress = research.researchProgress;
+      state.completedResearch = research.completedResearch;
+      state.researchPoints = research.researchPoints;
+      if (research.researchQueue !== state.researchQueue) {
+        state.researchQueue = research.researchQueue;
+      }
+      if (research.researchCompletedStat !== state.stats.researchCompleted) {
+        state.stats = { ...state.stats, researchCompleted: research.researchCompletedStat };
+      }
+      // A queue promotion starts research: same quest event as the
+      // `research` action (client: startResearch → "research", 1).
+      if (research.promotedId && Array.isArray(state.quests)) {
+        state.quests = applyQuestProgress(state.quests, "research", 1, undefined, {
+          powerEfficiency: state.powerGrid?.efficiency ?? 0,
+          totalMoneyEarned: state.totalMoneyEarned,
+        });
+      }
+    }
 
     const resourcesCopy = { ...state.resources };
     const powerResult = computePowerGrid(
@@ -132,6 +206,13 @@ export function runServerTicks(
 
       if (!result.canProduce) continue;
 
+      // Lifetime production stat (client tick: extractor + factory
+      // outputs, raw amount before storage capping). Feeds produce quests.
+      const category = getBuildingDef(building.type, buildings)?.category;
+      if (category === "extractor" || category === "factory") {
+        recordProduced(state, result.outputs);
+      }
+
       for (const input of result.actualInputs) {
         if (state.resources[input.resource as ResourceType] !== undefined) {
           state.resources[input.resource as ResourceType] -= input.amount;
@@ -173,6 +254,30 @@ export function runServerTicks(
       }
     }
 
+    // Passive RP income (removed client tick L317-353): base × AI labs +
+    // per-building rates, scaled by this tick's power efficiency.
+    state.researchPoints = addPassiveResearchIncome(
+      state.researchPoints,
+      state.buildings,
+      powerResult.efficiency,
+      buildings,
+      getBalance().rp,
+    );
+
+    // T13: payout accrual is server-owned (same position as the removed
+    // client tick: after production, before endgame income).
+    const payout = advancePayoutTick(state, cache, {
+      buildings,
+      workers: workerDefs,
+    });
+    if (payout) {
+      state.money = payout.money;
+      state.totalMoneyEarned = payout.totalMoneyEarned;
+      state.pendingPayout = payout.pendingPayout;
+      state.payoutConfig = payout.payoutConfig;
+      state.payoutHistory = payout.payoutHistory;
+    }
+
     const endgame = computeEndgameIncome(state, cache);
     state.money += endgame.moneyPerTick;
     state.totalMoneyEarned += endgame.moneyPerTick;
@@ -180,6 +285,16 @@ export function runServerTicks(
     state.prestigeState.corporationPoints += endgame.corpPerTick;
 
     advanceWeatherTick(state);
+
+    // Quest progress (removed client tick L1113-1138): every 10th tick,
+    // after the tick's state is final — reach / earn / produce.
+    if (Array.isArray(state.quests)) {
+      state.quests = applyTickQuestProgress(state.quests, state.gameTick, {
+        powerEfficiency: state.powerGrid?.efficiency ?? 0,
+        totalMoneyEarned: state.totalMoneyEarned,
+        totalResourcesProduced: state.stats?.totalResourcesProduced ?? {},
+      });
+    }
   }
 
   const productionSnapshot = buildProductionSnapshotServer(state, config);

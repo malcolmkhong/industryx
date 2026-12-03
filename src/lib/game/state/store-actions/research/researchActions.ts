@@ -49,7 +49,7 @@ export function createResearchActions(set: SetFn, get: GetFn) {
       soundEngine.play("buttonClick", "ui");
       const nodeName = node?.name ?? id;
       get().addNotification("info", `Started research: ${nodeName}`);
-      get().updateQuestProgress("research", 1);
+      // Quest progress is applied by the server for this action and arrives in the response (applyServerState).
     },
 
     /**
